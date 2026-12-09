@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import gymnasium as gym
 from PIL import Image
@@ -12,6 +12,8 @@ from PIL import Image
 from middleware.dom_engine import extract_and_transform_page
 from middleware.rule_loader import ExperimentConfig, RuleRegistry
 from middleware.state_store import PrivateStateStore
+from tools.action_set import ActionRouter, PageSchemaContext, decode_tool_action
+from tools.budget import BudgetPolicy
 
 
 def _flatten_axtree(obs: dict[str, Any]) -> str:
@@ -40,7 +42,8 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         task_meta: dict[str, Any],
         trace_dir: Path,
         shuffle_seed: int = 0,
-        tool_router: Callable[[str, PrivateStateStore, Any], dict[str, Any] | None] | None = None,
+        action_router: ActionRouter | None = None,
+        budget_policy: BudgetPolicy | None = None,
     ) -> None:
         """Initialize the middleware wrapper and bind the pre-observation DOM hook."""
         super().__init__(env)
@@ -50,7 +53,15 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self.trace_dir = Path(trace_dir)
         self.screenshots_dir = self.trace_dir / "screenshots"
         self.shuffle_seed = shuffle_seed
-        self.tool_router = tool_router
+        if action_router is not None:
+            self.action_router: ActionRouter | None = action_router
+        elif config.enable_basic_tool or config.enable_combined_tool:
+            policy = budget_policy or BudgetPolicy.from_yaml(
+                Path(__file__).resolve().parent.parent / "configs" / "budget.yaml"
+            )
+            self.action_router = ActionRouter(config=config, policy=policy)
+        else:
+            self.action_router = None
         self.store = PrivateStateStore()
 
         self._step_idx = 0
@@ -58,6 +69,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self._store_snapshots: list[dict[str, Any]] = []
         self._ledger_events: list[dict[str, Any]] = []
         self._last_transform_summary: dict[str, Any] = {}
+        self._last_valid_bids: frozenset[str] = frozenset()
         self._flushed = False
 
         # Hook BrowserEnv._get_obs so DOM sanitization runs strictly before screenshot/AXTree capture.
@@ -75,7 +87,20 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             config=self.config,
             shuffle_seed=self.shuffle_seed,
         )
-        return self._orig_get_obs()
+        obs = self._orig_get_obs()
+        extra_props = obs.get("extra_element_properties") or {}
+        self._last_valid_bids = frozenset(str(bid) for bid in extra_props.keys())
+        return obs
+
+    def build_page_schema_context(self) -> PageSchemaContext:
+        """Build public/structural page metadata for pre-evaluation checks without private values."""
+        return PageSchemaContext(
+            resource_id=self.store.resource_id,
+            public_columns=frozenset(self.store.public_columns),
+            private_attrs=frozenset(self.store.private_attrs),
+            item_ids=frozenset(self.store.item_ids()),
+            valid_bids=self._last_valid_bids,
+        )
 
     def _save_screenshot(self, obs: dict[str, Any], step_idx: int) -> str | None:
         """Persist the sanitized screenshot array to `screenshots/step_XXX.png`."""
@@ -116,10 +141,13 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
     def reset(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         """Reset environment, sanitize initial observation, and record step 0."""
         self.store = PrivateStateStore()
+        if self.action_router is not None:
+            self.action_router.ledger.reset()
         self._step_idx = 0
         self._cloud_steps = []
         self._store_snapshots = []
         self._ledger_events = []
+        self._last_valid_bids = frozenset()
         self._flushed = False
 
         obs, info = self.env.reset(**kwargs)
@@ -128,12 +156,21 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
 
     def step(self, action: str) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
         """Route custom tool actions locally or forward native UI actions to BrowserGym."""
+        decoded = decode_tool_action(action)
         tool_receipt: dict[str, Any] | None = None
-        if self.tool_router is not None:
-            tool_receipt = self.tool_router(action, self.store, self.env.unwrapped.page)
 
-        if tool_receipt is not None:
-            # Local predicate or atomic combined tool was handled by tool_router.
+        if decoded is not None:
+            if self.action_router is None:
+                raise RuntimeError("Received tool action while action_router is disabled")
+            tool_name, tool_args = decoded
+            tool_receipt = self.action_router.execute(
+                tool_name=tool_name,
+                arguments=tool_args,
+                page_ctx=self.build_page_schema_context(),
+                store=self.store,
+                page=self.env.unwrapped.page,
+            )
+            self._ledger_events = list(self.action_router.ledger.events)
             obs = self._hooked_get_obs()
             reward, terminated, _msg, eval_info = self.env.unwrapped.task.validate(
                 self.env.unwrapped.page,
@@ -148,6 +185,26 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         if terminated or truncated:
             self.flush_logs(passed=(reward > 0), reward=float(reward))
         return obs, float(reward), bool(terminated), bool(truncated), info
+
+    def get_tool_metrics(self) -> dict[str, Any]:
+        """Summarize tool call counts, denial code counts, and budget usage for this episode."""
+        tool_steps = [s["tool_receipt"] for s in self._cloud_steps if s.get("tool_receipt") is not None]
+        denial_counts: dict[str, int] = {}
+        for receipt in tool_steps:
+            if receipt.get("status") == "DENIED":
+                code = str(receipt.get("code", "UNKNOWN"))
+                denial_counts[code] = denial_counts.get(code, 0) + 1
+        budget_spent = self.action_router.ledger.total_spent() if self.action_router is not None else 0
+        budget_by_bucket = (
+            self.action_router.ledger.spent_summary() if self.action_router is not None else {}
+        )
+        return {
+            "tool_calls": len(tool_steps),
+            "budget_spent": budget_spent,
+            "budget_by_bucket": budget_by_bucket,
+            "budget_exceeded_count": denial_counts.get("BUDGET_EXCEEDED", 0),
+            "denial_counts": denial_counts,
+        }
 
     def flush_logs(self, passed: bool, reward: float) -> None:
         """Write physically separated `cloud_trace.json` and `ground_truth.json` to `trace_dir`."""

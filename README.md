@@ -46,10 +46,10 @@ python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8
 # Single-process or multi-process parallel execution (--concurrency N, --resume)
 python3 -m runner.run_experiment \
   --tasks data/l1/l1_mini.json \
-  --conditions origin private \
-  --concurrency 4 \
+  --conditions origin private private_basic_tool_budget private_combined_tool_budget \
+  --concurrency 8 \
   --resume \
-  --out-dir results/l1_mini_baseline
+  --out-dir results/l1_mini_run
 ```
 
 ### 5. Run Tests

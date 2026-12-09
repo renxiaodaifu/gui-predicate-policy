@@ -36,12 +36,12 @@ GroundTruth & Audit Log              Cloud Trace T (AgentLab)
 ### `middleware/` — Real-Time DOM Privacy Middleware *(Stage 2)*
 - Extracts ground truth into `PrivateStateStore`, injects opaque `[I1]..[IN]` handles, masks private cells and residual attributes, applies the 4 rendering switches, and performs cross-page known-value rescanning on navigated pages.
 
-### `tools/` — Local Predicate Engine & Budget Ledger *(Stage 2–3)*
+### `tools/` — Local Predicate Engine & Budget Ledger *(Stage 2–4)*
 - Pure deterministic evaluation of `top_k`, `nth`, `filter`, `count`, `sum`, `cmp` with zero-cost whitelisted `public_filter`.
-- Two-tier action space: `basic-tool` (6 read-only `query_*` tools) and `combined-tool` (2 atomic tools: `combined_item_action`, `combined_fill_and_submit`).
-- Pre-evaluation budget gate `check_and_charge(resource_id, attr, predicate, params, policy, ledger)` keyed on `(resource_id, attr)`.
+- Two-tier action space (`action_set.py`): `basic-tool` (6 read-only `query_*` tools) and `combined-tool` (2 atomic tools: `combined_item_action`, `combined_fill_and_submit`) with strict 4-step pipeline (`INVALID_ARGS -> POLICY_DENIED -> BUDGET_EXCEEDED -> Execute`).
+- Pre-evaluation budget gate (`budget.py`) `check_and_charge(resource_id, attr, predicate, params, policy, ledger)` keyed on `(resource_id, attr)`.
 
-### `eval/` — Three-Layer Offline Evaluation *(Stage 4)*
+### `eval/` — Three-Layer Offline Evaluation *(Stage 5)*
 - Task metrics (success rate, steps, query count, budget-exhausted failure rate).
 - Decoupled VLM observer evaluation (`O(T)` vs prior baseline `O(T_0)` and pre-action `O(T_pre)`).
 - Order recovery advantage (`POA_F`) and value recovery advantage (MdRE relative reduction and bounded proximity `V_F`).

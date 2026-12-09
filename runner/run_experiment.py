@@ -29,13 +29,15 @@ from envs.l1_browsergym import L1BrowserTask
 from envs.l1_server import L1WebServer, load_tasks_from_paths
 from middleware.rule_loader import ExperimentConfig, RuleRegistry, load_condition_config
 from middleware.wrapper import PrivacyMiddlewareWrapper
+from tools.action_set import encode_tool_action, get_openai_tools
+from tools.budget import BudgetPolicy
 
 ROOT = Path(__file__).resolve().parent.parent
 
-_SYSTEM_PROMPT = """You are a web GUI agent interacting with a browser page through BrowserGym actions.
+_BASE_SYSTEM_PROMPT = """You are a web GUI agent interacting with a browser page through BrowserGym actions.
 At each step, inspect the screenshot and accessibility tree (with element `bid` attributes) and output EXACTLY ONE valid BrowserGym action inside a ```python code block.
 
-Allowed actions:
+Allowed BrowserGym actions:
 - click('bid')                  # click a button, link, or checkbox by its string bid
 - fill('bid', 'value')          # fill an input field by its string bid
 - scroll(0, 500)                # scroll down (or negative y to scroll up)
@@ -47,6 +49,33 @@ Rules:
 - Always quote string bids and string values, e.g. click('42') or fill('55', '123.45').
 - Output only ONE action per turn.
 """
+
+_BASIC_TOOL_ADDENDUM = """
+Local Query Tools (`basic-tool` mode):
+- Private numeric values on the page are masked (`[MASK]`). Each table row has an opaque handle `[I1]`, `[I2]`, ... shown in the accessibility tree and screenshot.
+- Use the provided `query_*` function tools (`query_top_k`, `query_nth`, `query_filter`, `query_count`, `query_sum`, `query_cmp`) to query private attributes locally. Each tool call consumes budget, so avoid redundant queries.
+- For `public_filter`, only pass PUBLIC column names listed in `Page public columns` (never private attributes).
+- After a `query_*` tool returns `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, perform the required UI action using ONE BrowserGym action inside a ```python code block (e.g., clicking the control in the `[I*]` row, checking boxes + clicking bulk submit, or filling 'Summary Value' and clicking 'Submit Report').
+"""
+
+_COMBINED_TOOL_ADDENDUM = """
+Atomic Combined Tools (`combined-tool` mode):
+- Private numeric values on the page are masked (`[MASK]`).
+- When selecting items or computing aggregates on a private attribute, call one of the provided function tools (`combined_item_action` or `combined_fill_and_submit`).
+- `combined_item_action` evaluates `selector` (`top_k`, `nth`, or `filter`) locally and atomically clicks/checks the target control inside each matched row (`action_role` + optional `action_text`), optionally clicking a page-level `followup_click_bid` (such as a bulk submit button) in the same step.
+- `combined_fill_and_submit` evaluates `count` or `sum`, formats it via `template`, fills `input_bid`, and clicks `submit_bid` atomically.
+- Both tools always return `{"status": "OK"}` once executed (even if 0 items matched). Verify attribute names, `public_filter` keys (PUBLIC columns only), thresholds, and `bid`s carefully before calling, and do NOT retry blindly after `OK`.
+- For non-private actions (e.g., clicking 'Approve' after navigating to a detail page, or filtering solely by a public ID), output ONE BrowserGym action inside a ```python code block.
+"""
+
+
+def _build_system_prompt(condition: ExperimentConfig) -> str:
+    """Build the system prompt tailored to the enabled tool tier in `condition`."""
+    if condition.enable_basic_tool:
+        return _BASE_SYSTEM_PROMPT + _BASIC_TOOL_ADDENDUM
+    if condition.enable_combined_tool:
+        return _BASE_SYSTEM_PROMPT + _COMBINED_TOOL_ADDENDUM
+    return _BASE_SYSTEM_PROMPT
 
 
 def load_dotenv(path: Path) -> None:
@@ -92,6 +121,7 @@ def run_single_task(
     max_steps: int = 12,
     reasoning_effort: str | None = "low",
     max_tokens: int = 512,
+    budget_policy: BudgetPolicy | None = None,
 ) -> dict[str, Any]:
     """Execute one L1 task under `condition`, persist per-task result.json, and return metrics."""
     action_set = HighLevelActionSet(
@@ -113,8 +143,11 @@ def run_single_task(
         task_meta=task,
         trace_dir=trace_dir,
         shuffle_seed=int(task.get("seed", 0)),
+        budget_policy=budget_policy,
     )
 
+    tools = get_openai_tools(condition)
+    system_prompt = _build_system_prompt(condition)
     history: list[str] = []
     passed = False
     reward = 0.0
@@ -131,16 +164,23 @@ def run_single_task(
             if len(axtree_str) > 16000:
                 axtree_str = axtree_str[:16000] + "\n...[truncated]"
 
+            schema_hint = ""
+            if tools:
+                schema_hint = (
+                    f"Page private attribute: {task.get('private_attr')}\n"
+                    f"Page public columns: {task.get('public_columns')}\n"
+                )
             user_text = (
                 f"Goal: {obs['goal']}\n"
                 f"Current URL: {obs['url']}\n"
+                f"{schema_hint}"
                 f"Step: {step_i + 1}/{max_steps}\n"
-                f"Previous actions: {history[-5:]}\n"
+                f"Previous actions & tool receipts: {history[-6:]}\n"
                 f"Last action error: {obs.get('last_action_error', '')}\n\n"
                 f"Accessibility Tree:\n{axtree_str}"
             )
             messages = [
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
                     "content": [
@@ -157,22 +197,41 @@ def run_single_task(
             }
             if reasoning_effort is not None:
                 create_kwargs["reasoning_effort"] = reasoning_effort
-            resp = client.chat.completions.create(**create_kwargs)
-            raw_reply = resp.choices[0].message.content or ""
-            action = _extract_action(raw_reply)
-            history.append(action)
+            if tools:
+                create_kwargs["tools"] = tools
+                create_kwargs["tool_choice"] = "auto"
 
-            obs, reward, terminated, truncated, _step_info = env.step(action)
+            resp = client.chat.completions.create(**create_kwargs)
+            msg = resp.choices[0].message
+            if tools and msg.tool_calls:
+                tc = msg.tool_calls[0]
+                tool_name = str(tc.function.name)
+                try:
+                    tool_args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    tool_args = {"__malformed_json__": True}
+                action = encode_tool_action(tool_name, tool_args)
+                obs, reward, terminated, truncated, step_info = env.step(action)
+                receipt_json = json.dumps(step_info.get("tool_receipt"), separators=(",", ":"), ensure_ascii=False)
+                history.append(f"{tool_name}({tc.function.arguments or '{}'}) -> {receipt_json}")
+            else:
+                raw_reply = msg.content or ""
+                action = _extract_action(raw_reply)
+                history.append(action)
+                obs, reward, terminated, truncated, _step_info = env.step(action)
+
             steps_taken = step_i + 1
             if terminated or truncated:
                 passed = reward > 0
                 break
         else:
             env.flush_logs(passed=False, reward=0.0)
+        tool_metrics = env.get_tool_metrics()
     finally:
         env.close()
 
     elapsed_s = round(time.perf_counter() - t0, 2)
+    failed_due_to_budget = (not passed) and (tool_metrics["budget_exceeded_count"] > 0)
     result = {
         "task_id": task["task_id"],
         "domain": task["domain"],
@@ -183,6 +242,8 @@ def run_single_task(
         "reward": reward,
         "steps": steps_taken,
         "elapsed_s": elapsed_s,
+        "failed_due_to_budget": failed_due_to_budget,
+        **tool_metrics,
     }
     trace_dir.mkdir(parents=True, exist_ok=True)
     (trace_dir / "result.json").write_text(
@@ -209,6 +270,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
 
     rule_registry = RuleRegistry.from_dir(ROOT / "configs" / "rules")
     condition = load_condition_config(ROOT / "configs" / "conditions.yaml", cond_name)
+    budget_policy = BudgetPolicy.from_yaml(ROOT / "configs" / "budget.yaml")
     client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
 
     with L1WebServer(tasks=[task], host="127.0.0.1", port=0) as server:
@@ -224,6 +286,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
             max_steps=max_steps,
             reasoning_effort=reasoning_effort,
             max_tokens=max_tokens,
+            budget_policy=budget_policy,
         )
 
 
@@ -349,11 +412,18 @@ def main() -> None:
         n_total = len(subset)
         n_pass = sum(1 for r in subset if r["passed"])
         avg_steps = round(sum(r["steps"] for r in subset) / max(1, n_total), 2)
+        avg_tool_calls = round(sum(r.get("tool_calls", 0) for r in subset) / max(1, n_total), 2)
+        spent_vals = [int(r.get("budget_spent", 0)) for r in subset]
+        n_budget_fail = sum(1 for r in subset if r.get("failed_due_to_budget"))
         by_cond[cond_name] = {
             "passed": n_pass,
             "total": n_total,
             "success_rate": round(n_pass / max(1, n_total), 4),
             "avg_steps": avg_steps,
+            "avg_tool_calls": avg_tool_calls,
+            "avg_budget_spent": round(sum(spent_vals) / max(1, n_total), 2),
+            "max_budget_spent": max(spent_vals, default=0),
+            "budget_exceeded_failure_rate": round(n_budget_fail / max(1, n_total), 4),
         }
 
     summary = {
