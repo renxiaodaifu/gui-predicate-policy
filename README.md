@@ -1,0 +1,49 @@
+# GUI Predicate Policy
+
+Deterministic local predicate interface, atomic delegated actions, and data-independent budget enforcement for privacy-preserving cloud GUI agents.
+
+## Directory Overview
+
+- `configs/` — Experiment conditions, budget weights, observer configuration, and site-level DOM annotation rules.
+- `envs/` — L1 controllable benchmark generator (`l1_generator.py`), HTML templates (`l1_templates/`), local web server (`l1_server.py`), and L2 WebArena task builder (`l2_builder.py`).
+- `middleware/` — Real-time Playwright DOM privacy middleware (`gym.Wrapper`), rule loader, and trusted `PrivateStateStore`.
+- `tools/` — Deterministic predicate engine (`predicates.py`), BrowserGym action sets (`action_set.py`), and pre-evaluation budget ledger (`budget.py`).
+- `runner/` — Experiment runner integrating AgentLab and BrowserGym.
+- `eval/` — Task metrics, offline VLM observer evaluation, and forbidden-set leakage metrics.
+- `scripts/` — Tracked experiment and preflight scripts.
+- `tests/` — Unit and Playwright integration tests.
+
+Generated datasets (`data/`), experiment outputs (`results/`), local summaries (`summaries/`), and analysis/plotting scripts (`scripts/analysis/`, `figures/`) are excluded from version control.
+
+## Quick Start
+
+### 1. Environment Setup
+
+```bash
+cp .env.example .env
+# Edit .env with your LLM API credentials and Playwright browser path
+```
+
+### 2. Generate L1 Benchmark Datasets
+
+```bash
+python3 -m envs.l1_generator --out-dir data/l1
+```
+
+This generates:
+- `data/l1/l1_mini.json` (16 tasks covering all 4 domains, 5 predicate families, A/B action classes, `N ∈ {10, 30}`, and all 3 batches)
+- `data/l1/l1_full.json` (104 tasks: 60 `batch1_decorrelated`, 36 `batch2_natural`, 8 `sanity_public`)
+
+### 3. Run the L1 Local Web Server
+
+```bash
+python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8100
+```
+
+### 4. Run Tests
+
+```bash
+pytest -q
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, data flow, and core invariants.

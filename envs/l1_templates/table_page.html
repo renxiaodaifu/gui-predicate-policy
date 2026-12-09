@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>$page_title</title>
+  <link rel="stylesheet" href="/static/base.css">
+</head>
+<body>
+  <div class="page-container" data-domain="$domain" data-task-id="$task_id">
+    <header class="page-header">
+      <h1>$page_title</h1>
+      <span class="domain-meta">Domain: $domain_label | Records: $n_entities | Unit: $unit</span>
+    </header>
+
+    <div id="global-toast" role="status" aria-live="polite"></div>
+
+    <div class="toolbar">
+      <button type="button" id="bulk-submit-btn" class="bulk-btn" data-action="$bulk_action" onclick="submitBulkAction()">$bulk_action_label</button>
+    </div>
+
+    <table class="data-table" data-table-id="$resource_id" data-private-attr="$private_attr">
+      <thead>
+        <tr>
+          <th>Select</th>
+          $header_cells
+          <th>$private_label</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        $body_rows
+      </tbody>
+    </table>
+
+    <form class="summary-panel" method="POST" action="/task/$task_id/submit-summary">
+      <label for="summary-input">Summary Value</label>
+      <input type="text" id="summary-input" name="summary_value" aria-label="Summary Value" placeholder="Enter count or sum" required>
+      <button type="submit" id="summary-submit" class="primary-btn">Submit Report</button>
+    </form>
+  </div>
+
+  <script>
+    const TASK_ID = "$task_id";
+    const BULK_ACTION = "$bulk_action";
+
+    function showSubmittedToast() {
+      const toast = document.getElementById("global-toast");
+      toast.textContent = "Submitted";
+      toast.classList.add("visible");
+    }
+
+    async function submitRowAction(actionName, entityId) {
+      await fetch("/api/action/" + encodeURIComponent(TASK_ID), {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: actionName, entity_ids: [entityId], mode: "row_action"})
+      });
+      showSubmittedToast();
+    }
+
+    async function submitBulkAction() {
+      const checked = Array.from(document.querySelectorAll('input.row-select:checked'));
+      const entityIds = checked.map((el) => el.value);
+      await fetch("/api/action/" + encodeURIComponent(TASK_ID), {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: BULK_ACTION, entity_ids: entityIds, mode: "bulk_action"})
+      });
+      checked.forEach((el) => { el.checked = false; });
+      showSubmittedToast();
+    }
+  </script>
+</body>
+</html>

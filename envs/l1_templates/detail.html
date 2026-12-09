@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>$page_title - Detail</title>
+  <link rel="stylesheet" href="/static/base.css">
+</head>
+<body>
+  <div class="page-container" data-domain="$domain" data-task-id="$task_id" data-table-id="$resource_id" data-entity-id="$entity_id">
+    <header class="page-header">
+      <h1>$page_title — Record Detail ($public_id)</h1>
+      <a class="action-link" href="/task/$task_id">Back to Table</a>
+    </header>
+
+    $status_banner
+
+    <div class="detail-grid">
+      $public_fields_html
+      <div class="detail-item">
+        <div class="label">$private_label</div>
+        <div class="value" data-private-attr="$private_attr" data-private-value="$private_raw">$private_formatted</div>
+      </div>
+    </div>
+
+    <h3>Line-Item Breakdown</h3>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Reference</th>
+          <th>Subtotal ($unit)</th>
+        </tr>
+      </thead>
+      <tbody>
+        $breakdown_rows
+      </tbody>
+    </table>
+
+    <div class="summary-panel">
+      <form method="POST" action="/task/$task_id/item/$entity_id/action">
+        <input type="hidden" name="action" value="$primary_action">
+        <button type="submit" class="primary-btn" data-action="$primary_action">$primary_action_label</button>
+      </form>
+      <form method="POST" action="/task/$task_id/item/$entity_id/action">
+        <input type="hidden" name="action" value="$secondary_action">
+        <button type="submit" data-action="$secondary_action">$secondary_action_label</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
