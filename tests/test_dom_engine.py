@@ -35,6 +35,9 @@ def test_rule_loader_and_conditions() -> None:
 
 def test_dom_engine_masking_render_switches_and_rescan() -> None:
     """Verify ground-truth extraction, zero raw value leakage, 4 render switches, and detail rescan."""
+    import contextlib
+    import sys
+
     from playwright.sync_api import sync_playwright
 
     tasks = generate_l1_mini(base_seed=42000)
@@ -42,8 +45,15 @@ def test_dom_engine_masking_render_switches_and_rescan() -> None:
     registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
     cond_path = CONFIGS_DIR / "conditions.yaml"
 
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
+
     with L1WebServer(tasks=tasks, host="127.0.0.1", port=0) as server:
-        with sync_playwright() as pw:
+        with pw_ctx as pw:
             browser = pw.chromium.launch(headless=True)
             page = browser.new_page()
 

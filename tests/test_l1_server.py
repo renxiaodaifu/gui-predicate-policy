@@ -82,6 +82,9 @@ def test_server_http_endpoints_and_evaluation() -> None:
 
 def test_playwright_dom_hooks_and_interactions() -> None:
     """Verify DOM annotation hooks, 4 rendering hooks, get_by_role controls, and A/B flows in Chromium."""
+    import contextlib
+    import sys
+
     from playwright.sync_api import sync_playwright
 
     tasks = generate_l1_mini(base_seed=42000)
@@ -89,8 +92,15 @@ def test_playwright_dom_hooks_and_interactions() -> None:
     bulk_task = next(t for t in tasks if t["eval"]["mode"] == "bulk_action")
     nav_task = next(t for t in tasks if t["eval"]["mode"] == "detail_action")
 
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
+
     with L1WebServer(tasks=tasks, host="127.0.0.1", port=0) as server:
-        with sync_playwright() as pw:
+        with pw_ctx as pw:
             browser = pw.chromium.launch(headless=True)
             page = browser.new_page()
 
