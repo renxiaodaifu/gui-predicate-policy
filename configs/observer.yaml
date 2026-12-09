@@ -21,7 +21,7 @@ observers:
 
 sampling:
   temperature: 0
-  reasoning_effort: low # verified compatible with temperature=0 across all 3 observers
+  reasoning_effort: none # disables reasoning on deepseek; avoids truncation when max_tokens is unset
   max_format_retries: 1
-  max_tokens: 8192
-  timeout_s: 240
+  max_tokens: null
+  timeout_s: 300

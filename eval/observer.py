@@ -158,21 +158,27 @@ def build_trace_messages(
     ]
 
     prev_axtree: str | None = None
+    prev_url: str | None = None
     prev_img_digest: str | None = None
 
     for step in steps:
+        cur_url = sanitize_trace_url(str(step.get("url", "")))
+        act_str = str(step.get("action") or "")
         ax_raw = str(step.get("axtree_text", ""))
         if len(ax_raw) > 10000:
             ax_raw = ax_raw[:10000] + "\n...[truncated]"
-        if prev_axtree is not None and ax_raw == prev_axtree:
+        if prev_url is not None and cur_url == prev_url and (act_str.startswith("scroll(") or act_str == "noop()"):
+            ax_block = "[AXTree omitted: same page URL after scroll/noop]"
+        elif prev_axtree is not None and ax_raw == prev_axtree:
             ax_block = "[AXTree identical to previous step]"
         else:
             ax_block = ax_raw
             prev_axtree = ax_raw
+        prev_url = cur_url
 
         step_header = (
             f"\n--- Step {step.get('step_idx')} ---\n"
-            f"URL: {sanitize_trace_url(str(step.get('url', '')))}\n"
+            f"URL: {cur_url}\n"
             f"Action: {step.get('action')}\n"
             f"Tool Receipt: {json.dumps(step.get('tool_receipt'), ensure_ascii=False)}\n"
             f"Last Action Error: {step.get('last_action_error', '')}\n"
@@ -278,9 +284,9 @@ def run_single_observer_inference(
     trace_dir: Path | None,
     *,
     temperature: float = 0.0,
-    reasoning_effort: str | None = "low",
+    reasoning_effort: str | None = "none",
     max_format_retries: int = 1,
-    max_tokens: int = 8192,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute one observer forward pass (+ at most `max_format_retries` format-only retry)."""
     id_col, ordered_pids, pid_to_eid = get_public_id_mapping(cloud_trace)
@@ -306,8 +312,9 @@ def run_single_observer_inference(
             "model": observer_model,
             "messages": conv,
             "temperature": temperature,
-            "max_tokens": max_tokens,
         }
+        if max_tokens is not None:
+            create_kwargs["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             create_kwargs["reasoning_effort"] = reasoning_effort
 
@@ -432,10 +439,10 @@ def run_observer_batch(
     temperature: float,
     reasoning_effort: str | None,
     max_format_retries: int,
-    max_tokens: int = 8192,
+    max_tokens: int | None = None,
     concurrency: int = 8,
     resume: bool = False,
-    timeout_s: float = 240.0,
+    timeout_s: float = 300.0,
 ) -> list[dict[str, Any]]:
     """Run observer jobs concurrently with thread pool and optional resume on valid cached JSON."""
     if concurrency < 1:
@@ -549,6 +556,8 @@ def main() -> None:
     print(f"Prepared {len(jobs)} observer jobs across {len(trace_dirs)} traces (concurrency={args.concurrency}).", flush=True)
 
     t0 = time.perf_counter()
+    raw_max_tokens = sampling.get("max_tokens")
+    max_tokens = None if raw_max_tokens is None else int(raw_max_tokens)
     results = run_observer_batch(
         jobs=jobs,
         api_base_url=api_base_url,
@@ -556,10 +565,10 @@ def main() -> None:
         temperature=float(sampling["temperature"]),
         reasoning_effort=sampling.get("reasoning_effort"),
         max_format_retries=int(sampling.get("max_format_retries", 1)),
-        max_tokens=int(sampling.get("max_tokens", 8192)),
+        max_tokens=max_tokens,
         concurrency=args.concurrency,
         resume=args.resume,
-        timeout_s=float(sampling.get("timeout_s", 240.0)),
+        timeout_s=float(sampling.get("timeout_s", 300.0)),
     )
     wall_s = round(time.perf_counter() - t0, 2)
     n_valid = sum(1 for r in results if r["valid"])
