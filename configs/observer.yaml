@@ -1,0 +1,22 @@
+api:
+  base_url_env: LLM_API_BASE
+  api_key_env: LLM_API_KEY
+  default_base_url: https://neolink.com/api/v1
+
+agent:
+  name: qwen
+  model: qwen3.8-flash
+  temperature: 0
+
+observers:
+  - name: deepseek
+    model: deepseek/deepseek-v4.1-flash
+  - name: glm
+    model: zhipu/glm-5.3-flash
+  - name: gemini
+    model: ge-3.8-fl
+
+sampling:
+  temperature: 0
+  reasoning_effort: low # verified compatible with temperature=0 across all 3 observers
+  max_format_retries: 1

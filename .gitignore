@@ -1,0 +1,19 @@
+# Secrets & local environment
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# Generated datasets & experiment outputs
+data/
+results/
+runs/
+logs/
+trajectories/
+summaries/
+
+# Local analysis & plotting scripts/artifacts
+scripts/analysis/
+figures/
