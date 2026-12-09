@@ -40,7 +40,13 @@ This generates:
 python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8100
 ```
 
-### 4. Run Tests
+### 4. Run L1 Baseline & Rendering Ablation Experiments
+
+```bash
+bash scripts/run_l1_stage2_smoke.sh
+```
+
+### 5. Run Tests
 
 ```bash
 pytest -q
