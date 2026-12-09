@@ -94,6 +94,14 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
 
     def build_page_schema_context(self) -> PageSchemaContext:
         """Build public/structural page metadata for pre-evaluation checks without private values."""
+        if self._last_transform_summary.get("page_kind") != "table":
+            return PageSchemaContext(
+                resource_id=self.store.resource_id,
+                public_columns=frozenset(),
+                private_attrs=frozenset(),
+                item_ids=frozenset(),
+                valid_bids=self._last_valid_bids,
+            )
         return PageSchemaContext(
             resource_id=self.store.resource_id,
             public_columns=frozenset(self.store.public_columns),

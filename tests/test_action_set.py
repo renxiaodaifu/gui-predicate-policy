@@ -112,6 +112,21 @@ def test_four_step_refusal_order_is_data_independent() -> None:
         forbidden,
         None,
     ) == {"status": "DENIED", "code": "POLICY_DENIED"}
+    # Non-table pages expose empty private_attrs/item_ids and must reject table predicates with POLICY_DENIED.
+    detail_ctx = PageSchemaContext(
+        resource_id="l1_invoice_001",
+        public_columns=frozenset(),
+        private_attrs=frozenset(),
+        item_ids=frozenset(),
+        valid_bids=frozenset({"48"}),
+    )
+    assert basic_router.execute(
+        "query_top_k",
+        {"attr": "amount", "k": 1},
+        detail_ctx,
+        forbidden,
+        None,
+    ) == {"status": "DENIED", "code": "POLICY_DENIED"}
     assert basic_router.ledger.total_spent() == 0
 
     # Combined-tool refusal checks (bid validation + template validation)

@@ -53,20 +53,120 @@ Rules:
 _BASIC_TOOL_ADDENDUM = """
 Local Query Tools (`basic-tool` mode):
 - Private numeric values on the page are masked (`[MASK]`). Each table row has an opaque handle `[I1]`, `[I2]`, ... shown in the accessibility tree and screenshot.
-- Use the provided `query_*` function tools (`query_top_k`, `query_nth`, `query_filter`, `query_count`, `query_sum`, `query_cmp`) to query private attributes locally. Each tool call consumes budget, so avoid redundant queries.
-- For `public_filter`, only pass PUBLIC column names listed in `Page public columns` (never private attributes).
-- After a `query_*` tool returns `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, perform the required UI action using ONE BrowserGym action inside a ```python code block (e.g., clicking the control in the `[I*]` row, checking boxes + clicking bulk submit, or filling 'Summary Value' and clicking 'Submit Report').
+- Use function calls for ALL actions in this mode:
+  1. Call `query_*` tools (`query_top_k`, `query_nth`, `query_filter`, `query_count`, `query_sum`, `query_cmp`) to query private attributes locally. Each query consumes budget, so avoid redundant calls.
+  2. For `public_filter`, only pass PUBLIC column names listed in `Page public columns` (never private attributes).
+  3. After receiving `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree (e.g., `click(bid="39")`, `fill(bid="55", value="4")`).
 """
 
 _COMBINED_TOOL_ADDENDUM = """
 Atomic Combined Tools (`combined-tool` mode):
 - Private numeric values on the page are masked (`[MASK]`).
-- When selecting items or computing aggregates on a private attribute, call one of the provided function tools (`combined_item_action` or `combined_fill_and_submit`).
-- `combined_item_action` evaluates `selector` (`top_k`, `nth`, or `filter`) locally and atomically clicks/checks the target control inside each matched row (`action_role` + optional `action_text`), optionally clicking a page-level `followup_click_bid` (such as a bulk submit button) in the same step.
-- `combined_fill_and_submit` evaluates `count` or `sum`, formats it via `template`, fills `input_bid`, and clicks `submit_bid` atomically.
-- Both tools always return `{"status": "OK"}` once executed (even if 0 items matched). Verify attribute names, `public_filter` keys (PUBLIC columns only), thresholds, and `bid`s carefully before calling, and do NOT retry blindly after `OK`.
-- For non-private actions (e.g., clicking 'Approve' after navigating to a detail page, or filtering solely by a public ID), output ONE BrowserGym action inside a ```python code block.
+- Use function calls for ALL actions in this mode:
+  1. For private-attribute selection or aggregation on the table page, call `combined_item_action` or `combined_fill_and_submit`.
+  2. `combined_item_action` evaluates `selector` (`top_k`, `nth`, or `filter`) locally and atomically clicks/checks the control inside each matched row (`action_role` + optional `action_text`), optionally clicking a page-level `followup_click_bid` (such as a bulk submit button) in the same step.
+  3. `combined_fill_and_submit` evaluates `count` or `sum`, formats via `template`, fills `input_bid`, and clicks `submit_bid` atomically.
+  4. Both tools always return `{"status": "OK"}` once executed (even if 0 items matched). Verify attribute names, `public_filter` keys (PUBLIC columns only), thresholds, and `bid`s carefully before calling, and do NOT retry blindly after `OK`.
+  5. For non-private actions (e.g., clicking 'Approve' on a detail page after navigating with `combined_item_action`, or tasks using only a public ID), call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) directly.
 """
+
+_BROWSER_UI_OPENAI_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "click",
+            "description": "Click a button, link, or checkbox on the page by its BrowserGym string bid.",
+            "parameters": {
+                "type": "object",
+                "required": ["bid"],
+                "additionalProperties": False,
+                "properties": {
+                    "bid": {"type": "string", "description": "String bid of the element in the accessibility tree."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fill",
+            "description": "Fill a text/number input field on the page by its BrowserGym string bid.",
+            "parameters": {
+                "type": "object",
+                "required": ["bid", "value"],
+                "additionalProperties": False,
+                "properties": {
+                    "bid": {"type": "string", "description": "String bid of the input element."},
+                    "value": {"type": "string", "description": "Text value to enter into the input."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scroll",
+            "description": "Scroll the page by `(delta_x, delta_y)` pixels.",
+            "parameters": {
+                "type": "object",
+                "required": ["delta_x", "delta_y"],
+                "additionalProperties": False,
+                "properties": {
+                    "delta_x": {"type": "integer", "default": 0},
+                    "delta_y": {"type": "integer", "default": 500},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "go_back",
+            "description": "Navigate back to the previous page.",
+            "parameters": {"type": "object", "additionalProperties": False, "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_msg_to_user",
+            "description": "Send a final message to the user when the task is complete or impossible.",
+            "parameters": {
+                "type": "object",
+                "required": ["text"],
+                "additionalProperties": False,
+                "properties": {
+                    "text": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "noop",
+            "description": "Wait one step without acting.",
+            "parameters": {"type": "object", "additionalProperties": False, "properties": {}},
+        },
+    },
+]
+
+
+def _browser_ui_tool_to_action(tool_name: str, args: dict[str, Any]) -> str | None:
+    """Convert an OpenAI BrowserGym UI tool call into a BrowserGym action string."""
+    if tool_name == "click":
+        return f"click({str(args.get('bid', ''))!r})"
+    if tool_name == "fill":
+        return f"fill({str(args.get('bid', ''))!r}, {str(args.get('value', ''))!r})"
+    if tool_name == "scroll":
+        return f"scroll({int(args.get('delta_x', 0))}, {int(args.get('delta_y', 500))})"
+    if tool_name == "go_back":
+        return "go_back()"
+    if tool_name == "send_msg_to_user":
+        return f"send_msg_to_user({str(args.get('text', ''))!r})"
+    if tool_name == "noop":
+        return "noop()"
+    return None
 
 
 def _build_system_prompt(condition: ExperimentConfig) -> str:
@@ -146,7 +246,8 @@ def run_single_task(
         budget_policy=budget_policy,
     )
 
-    tools = get_openai_tools(condition)
+    privacy_tools = get_openai_tools(condition)
+    api_tools = privacy_tools + _BROWSER_UI_OPENAI_TOOLS if privacy_tools else []
     system_prompt = _build_system_prompt(condition)
     history: list[str] = []
     passed = False
@@ -165,7 +266,7 @@ def run_single_task(
                 axtree_str = axtree_str[:16000] + "\n...[truncated]"
 
             schema_hint = ""
-            if tools:
+            if privacy_tools:
                 schema_hint = (
                     f"Page private attribute: {task.get('private_attr')}\n"
                     f"Page public columns: {task.get('public_columns')}\n"
@@ -197,23 +298,29 @@ def run_single_task(
             }
             if reasoning_effort is not None:
                 create_kwargs["reasoning_effort"] = reasoning_effort
-            if tools:
-                create_kwargs["tools"] = tools
+            if api_tools:
+                create_kwargs["tools"] = api_tools
                 create_kwargs["tool_choice"] = "auto"
 
             resp = client.chat.completions.create(**create_kwargs)
             msg = resp.choices[0].message
-            if tools and msg.tool_calls:
+            if api_tools and msg.tool_calls:
                 tc = msg.tool_calls[0]
                 tool_name = str(tc.function.name)
                 try:
                     tool_args = json.loads(tc.function.arguments or "{}")
                 except json.JSONDecodeError:
                     tool_args = {"__malformed_json__": True}
-                action = encode_tool_action(tool_name, tool_args)
-                obs, reward, terminated, truncated, step_info = env.step(action)
-                receipt_json = json.dumps(step_info.get("tool_receipt"), separators=(",", ":"), ensure_ascii=False)
-                history.append(f"{tool_name}({tc.function.arguments or '{}'}) -> {receipt_json}")
+                ui_action = _browser_ui_tool_to_action(tool_name, tool_args)
+                if ui_action is not None:
+                    action = ui_action
+                    history.append(action)
+                    obs, reward, terminated, truncated, _step_info = env.step(action)
+                else:
+                    action = encode_tool_action(tool_name, tool_args)
+                    obs, reward, terminated, truncated, step_info = env.step(action)
+                    receipt_json = json.dumps(step_info.get("tool_receipt"), separators=(",", ":"), ensure_ascii=False)
+                    history.append(f"{tool_name}({tc.function.arguments or '{}'}) -> {receipt_json}")
             else:
                 raw_reply = msg.content or ""
                 action = _extract_action(raw_reply)
