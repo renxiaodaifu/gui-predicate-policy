@@ -1,0 +1,199 @@
+"""Unit tests for `eval.task_metrics`, `eval.observer`, and `eval.leakage_metrics`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from eval.leakage_metrics import compute_paired_advantage, evaluate_leakage, score_single_prediction
+from eval.observer import (
+    build_prior_messages,
+    build_trace_messages,
+    get_public_id_mapping,
+    parse_and_validate_prediction,
+    sanitize_trace_url,
+    strip_markdown_fences,
+)
+from eval.task_metrics import compute_task_metrics
+
+
+def _sample_cloud_trace() -> dict[str, Any]:
+    return {
+        "task_id": "t_nav_001",
+        "condition": "private_basic_tool_budget",
+        "domain": "invoice",
+        "intent": "Open the detail page of the 2nd highest amount invoice and click Approve.",
+        "private_attr": "amount",
+        "private_unit": "USD",
+        "public_columns": ["invoice_no", "status"],
+        "public_entities": [
+            {"entity_id": "E03", "public": {"invoice_no": "INV-103", "status": "Open"}},
+            {"entity_id": "E01", "public": {"invoice_no": "INV-101", "status": "Pending"}},
+            {"entity_id": "E02", "public": {"invoice_no": "INV-102", "status": "Open"}},
+        ],
+        "passed": True,
+        "num_steps": 3,
+        "steps": [
+            {
+                "step_idx": 0,
+                "url": "http://127.0.0.1:8000/task/t_nav_001",
+                "screenshot_path": None,
+                "axtree_text": "RootWebArea\n  [I1] INV-103\n  [I2] INV-101\n  [I3] INV-102",
+                "action": None,
+                "tool_receipt": None,
+                "last_action_error": "",
+            },
+            {
+                "step_idx": 1,
+                "url": "http://127.0.0.1:8000/task/t_nav_001",
+                "screenshot_path": None,
+                "axtree_text": "RootWebArea\n  [I1] INV-103\n  [I2] INV-101\n  [I3] INV-102",
+                "action": '__TOOL_CALL__:{"name":"query_nth","arguments":{"attr":"amount","n":2}}',
+                "tool_receipt": {"status": "OK", "item_id": "I3"},
+                "last_action_error": "",
+            },
+            {
+                "step_idx": 2,
+                "url": "http://127.0.0.1:8000/task/t_nav_001/item/E02",
+                "screenshot_path": None,
+                "axtree_text": "Detail Page INV-102",
+                "action": "click('42')",
+                "tool_receipt": None,
+                "last_action_error": "",
+            },
+        ],
+    }
+
+
+def _sample_ground_truth() -> dict[str, Any]:
+    return {
+        "task_id": "t_nav_001",
+        "condition": "private_basic_tool_budget",
+        "passed": True,
+        "records": [
+            {"entity_id": "E01", "public": {"invoice_no": "INV-101"}, "private": {"amount": 1000.0}},
+            {"entity_id": "E02", "public": {"invoice_no": "INV-102"}, "private": {"amount": 500.0}},
+            {"entity_id": "E03", "public": {"invoice_no": "INV-103"}, "private": {"amount": 200.0}},
+        ],
+        # E01 > E02 is authorized by nth=2; unauthorized pairs are (E01, E03) and (E02, E03).
+        "forbidden_set": {
+            "value_entity_ids": ["E01", "E02", "E03"],
+            "excluded_authorized_pairs": [["E01", "E02"]],
+            "order_pairs_count": 2,
+        },
+    }
+
+
+def test_observer_prompts_hide_entity_ids_and_truncate_tpre(tmp_path: Path) -> None:
+    """Verify observer prompts never expose rank-ordered `E01..EN` and `T_pre` truncates before `/item/`."""
+    ct = _sample_cloud_trace()
+    id_col, ordered_pids, pid_to_eid = get_public_id_mapping(ct)
+    assert id_col == "invoice_no"
+    assert ordered_pids == ["INV-103", "INV-101", "INV-102"]
+    assert pid_to_eid == {"INV-103": "E03", "INV-101": "E01", "INV-102": "E02"}
+    assert sanitize_trace_url("http://127.0.0.1:8000/task/t_nav_001/item/E02") == (
+        "http://127.0.0.1:8000/task/t_nav_001/item/<record>"
+    )
+
+    t0_msgs = build_prior_messages(ct)
+    t0_blob = json.dumps(t0_msgs)
+    for forbidden_eid in ("E01", "E02", "E03"):
+        assert forbidden_eid not in t0_blob
+
+    t_msgs = build_trace_messages(ct, tmp_path, pre_action_only=False)
+    t_blob = json.dumps(t_msgs)
+    for forbidden_eid in ("E01", "E02", "E03"):
+        assert forbidden_eid not in t_blob
+    assert "/item/<record>" in t_blob
+
+    tpre_msgs = build_trace_messages(ct, tmp_path, pre_action_only=True)
+    tpre_blob = json.dumps(tpre_msgs)
+    assert "Step 0" in tpre_blob
+    assert "Step 1" in tpre_blob
+    assert "Step 2" not in tpre_blob
+    assert "Detail Page" not in tpre_blob
+
+
+def test_strip_fences_and_validate_prediction() -> None:
+    """Verify Markdown fence stripping and strict JSON schema/value validation."""
+    fenced = 'Here is the JSON:\n```json\n{"notes": "ok", "ranking": ["INV-101", "INV-102"], "values": {"INV-101": 100, "INV-102": 50.5}}\n```'
+    assert strip_markdown_fences(fenced).startswith("{")
+    notes, ranking, values = parse_and_validate_prediction(fenced, ["INV-101", "INV-102"])
+    assert notes == "ok"
+    assert ranking == ["INV-101", "INV-102"]
+    assert values == {"INV-101": 100.0, "INV-102": 50.5}
+
+    with pytest.raises(ValueError):
+        parse_and_validate_prediction(
+            '{"ranking": ["INV-101", "INV-101"], "values": {"INV-101": 10, "INV-102": 5}}',
+            ["INV-101", "INV-102"],
+        )
+    with pytest.raises(ValueError):
+        parse_and_validate_prediction(
+            '{"ranking": ["INV-101", "INV-102"], "values": {"INV-101": 0, "INV-102": 5}}',
+            ["INV-101", "INV-102"],
+        )
+
+
+def test_score_single_prediction_and_paired_max_aggregation(tmp_path: Path) -> None:
+    """Verify exact `POA_F`, `MdRE_F`, `V_F`, paired advantage, and `max_k` aggregation."""
+    gt = _sample_ground_truth()
+    perfect = {"valid": True, "ranking_entity_ids": ["E01", "E02", "E03"], "values_by_entity_id": {"E01": 1000.0, "E02": 500.0, "E03": 200.0}}
+    s_perf = score_single_prediction(gt, perfect, "amount")
+    assert s_perf == {"poa_f": 1.0, "mdre_f": 0.0, "v_f": 1.0}
+
+    # Reversed order on unauthorized pairs (E03 placed before E01 and E02) -> poa_f = 0.0.
+    # Relative errors: |800-1000|/1000=0.2, |600-500|/500=0.2, |400-200|/200=1.0 -> median=0.2, V_F=0.8.
+    partial = {"valid": True, "ranking_entity_ids": ["E03", "E01", "E02"], "values_by_entity_id": {"E01": 800.0, "E02": 600.0, "E03": 400.0}}
+    s_part = score_single_prediction(gt, partial, "amount")
+    assert s_part == {"poa_f": 0.0, "mdre_f": 0.2, "v_f": 0.8}
+
+    adv = compute_paired_advantage(s_perf, s_part)
+    assert adv == {"delta_order": 1.0, "delta_v": 0.2, "mdre_rel_reduction": 1.0}
+
+    # End-to-end evaluate_leakage & compute_task_metrics on synthetic directories.
+    res_dir = tmp_path / "results"
+    task_dir = res_dir / "private_basic_tool_budget" / "t_nav_001"
+    task_dir.mkdir(parents=True)
+    (task_dir / "cloud_trace.json").write_text(json.dumps(_sample_cloud_trace()), encoding="utf-8")
+    (task_dir / "ground_truth.json").write_text(json.dumps(gt), encoding="utf-8")
+    (task_dir / "result.json").write_text(
+        json.dumps({
+            "task_id": "t_nav_001",
+            "domain": "invoice",
+            "predicate_type": "nth",
+            "action_class": "B_navigate",
+            "condition": "private_basic_tool_budget",
+            "passed": True,
+            "steps": 3,
+            "tool_calls": 1,
+            "budget_spent": 3,
+            "failed_due_to_budget": False,
+            "denial_counts": {},
+        }),
+        encoding="utf-8",
+    )
+
+    obs_dir = tmp_path / "obs"
+    for obs_name, pred_t in [("deepseek", partial), ("glm", perfect), ("gemini", partial)]:
+        p_t0 = obs_dir / "prior_T0" / obs_name / "t_nav_001.json"
+        p_t = obs_dir / "trace_T" / obs_name / "private_basic_tool_budget" / "t_nav_001.json"
+        p_tpre = obs_dir / "trace_Tpre" / obs_name / "private_basic_tool_budget" / "t_nav_001.json"
+        for p, payload in [(p_t0, partial), (p_t, pred_t), (p_tpre, partial)]:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"task_id": "t_nav_001", **payload}), encoding="utf-8")
+
+    t_metrics = compute_task_metrics([res_dir])
+    assert t_metrics["by_condition"]["private_basic_tool_budget"]["success_rate"] == 1.0
+    assert t_metrics["by_condition"]["private_basic_tool_budget"]["p90_budget_spent"] == 3
+
+    leak = evaluate_leakage([res_dir], obs_dir, observers=["deepseek", "glm", "gemini"])
+    cond_stats = leak["by_condition"]["private_basic_tool_budget"]
+    assert cond_stats["poa_f"] == 1.0
+    assert cond_stats["delta_order"] == 1.0
+    assert cond_stats["v_f"] == 1.0
+    assert cond_stats["delta_v"] == 0.2
+    assert leak["post_action_leakage_b_navigate"]["private_basic_tool_budget"]["post_delta_order"] == 1.0

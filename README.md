@@ -52,7 +52,15 @@ python3 -m runner.run_experiment \
   --out-dir results/l1_mini_run
 ```
 
-### 5. Run Tests
+### 5. Run Offline Evaluation (`eval/`)
+
+```bash
+python3 -m eval.task_metrics --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --out results/stage5_l1_mini_eval/task_metrics.json
+python3 -m eval.observer --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --out-dir results/stage5_l1_mini_eval/observer_preds --concurrency 8 --resume
+python3 -m eval.leakage_metrics --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --observer-dir results/stage5_l1_mini_eval/observer_preds --tasks data/l1/l1_mini.json --out-dir results/stage5_l1_mini_eval
+```
+
+### 6. Run Tests
 
 ```bash
 pytest -q
