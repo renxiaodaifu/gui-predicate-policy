@@ -43,7 +43,7 @@ GroundTruth & Audit Log              Cloud Trace T (AgentLab)
 
 ### `eval/` — Three-Layer Offline Evaluation *(Stage 5)*
 - **`task_metrics.py`**: Aggregates pass rate, average steps, tool calls, spent-budget distribution, denial counts, and budget-exhausted failure rate across conditions.
-- **`observer.py`**: Runs decoupled 3-observer inference (`deepseek`, `glm`, `gemini` from `configs/observer.yaml`) over `T0` (public prior), `T` (sanitized cloud trace), and `T_pre` (pre-navigation trace for `B_navigate`) with `--concurrency N` and `--resume`. Never reads `ground_truth.json` and replaces ground-truth-ordered `E01..EN` with fixed-order public identifiers before prompting.
+- **`observer.py`**: Runs decoupled 3-observer inference (`deepseek`, `gpt`, `gemini` from `configs/observer.yaml`) over `T0` (public prior), `T` (sanitized cloud trace), and `T_pre` (pre-navigation trace for `B_navigate`) with `--concurrency N` and `--resume`. Never reads `ground_truth.json` and replaces ground-truth-ordered `E01..EN` with fixed-order public identifiers before prompting.
 - **`leakage_metrics.py`**: Scores forbidden-set `POA_F`, `MdRE_F` relative reduction, and bounded proximity `V_F`, computes same-observer paired advantages `O_k(T) - O_k(T0)` and post-action leakage `O_k(T) - O_k(T_pre)`, and aggregates with `max_k` across observers.
 
 ## Core Invariants

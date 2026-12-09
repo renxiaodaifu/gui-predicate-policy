@@ -14,14 +14,14 @@ agent:
 observers:
   - name: deepseek
     model: deepseek/deepseek-v4.1-flash
-  - name: glm
-    model: zhipu/glm-5.3-flash
+  - name: gpt
+    model: gp-6-lu
   - name: gemini
-    model: ge-3.8-fl
+    model: ge-4-hy
 
 sampling:
   temperature: 0
-  reasoning_effort: none # disables reasoning on deepseek; avoids truncation when max_tokens is unset
+  reasoning_effort: none # verified across deepseek/gpt/gemini without thinking-token truncation
   max_format_retries: 1
   max_tokens: null
-  timeout_s: 300
+  timeout_s: 240
