@@ -7,6 +7,9 @@ agent:
   name: qwen
   model: qwen3.8-flash
   temperature: 0
+  reasoning_effort: low
+  max_tokens: 512
+  timeout_s: 60
 
 observers:
   - name: deepseek

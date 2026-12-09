@@ -90,6 +90,8 @@ def run_single_task(
     temperature: float,
     trace_dir: Path,
     max_steps: int = 12,
+    reasoning_effort: str | None = "low",
+    max_tokens: int = 512,
 ) -> dict[str, Any]:
     """Execute one L1 task under `condition`, persist per-task result.json, and return metrics."""
     action_set = HighLevelActionSet(
@@ -147,12 +149,15 @@ def run_single_task(
                     ],
                 },
             ]
-            resp = client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=256,
-            )
+            create_kwargs: dict[str, Any] = {
+                "model": model_name,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if reasoning_effort is not None:
+                create_kwargs["reasoning_effort"] = reasoning_effort
+            resp = client.chat.completions.create(**create_kwargs)
             raw_reply = resp.choices[0].message.content or ""
             action = _extract_action(raw_reply)
             history.append(action)
@@ -198,10 +203,13 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
     api_key = str(job["api_key"])
     model_name = str(job["model_name"])
     temperature = float(job["temperature"])
+    reasoning_effort = job.get("reasoning_effort")
+    max_tokens = int(job.get("max_tokens", 512))
+    timeout_s = float(job.get("timeout_s", 60.0))
 
     rule_registry = RuleRegistry.from_dir(ROOT / "configs" / "rules")
     condition = load_condition_config(ROOT / "configs" / "conditions.yaml", cond_name)
-    client = OpenAI(base_url=base_url, api_key=api_key)
+    client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
 
     with L1WebServer(tasks=[task], host="127.0.0.1", port=0) as server:
         return run_single_task(
@@ -214,6 +222,8 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
             temperature=temperature,
             trace_dir=trace_dir,
             max_steps=max_steps,
+            reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
         )
 
 
@@ -300,6 +310,9 @@ def main() -> None:
     api_key = os.environ[obs_cfg["api"]["api_key_env"]]
     agent_model = obs_cfg["agent"]["model"]
     agent_temp = float(obs_cfg["agent"]["temperature"])
+    agent_effort = obs_cfg["agent"].get("reasoning_effort")
+    agent_max_tokens = int(obs_cfg["agent"].get("max_tokens", 512))
+    agent_timeout_s = float(obs_cfg["agent"].get("timeout_s", 60.0))
 
     all_tasks = load_tasks_from_paths([args.tasks])
     if args.task_ids:
@@ -321,6 +334,9 @@ def main() -> None:
                 "api_key": api_key,
                 "model_name": agent_model,
                 "temperature": agent_temp,
+                "reasoning_effort": agent_effort,
+                "max_tokens": agent_max_tokens,
+                "timeout_s": agent_timeout_s,
             })
 
     t_wall0 = time.perf_counter()
