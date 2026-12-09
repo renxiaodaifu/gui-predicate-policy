@@ -1,0 +1,26 @@
+# Site-level DOM annotation rule for L1 controllable benchmark pages.
+site: l1_local
+rules:
+  - name: l1_table_page
+    url_pattern: "/task/[^/]+$"
+    page_kind: table
+    table_selector: "table[data-table-id]"
+    resource_id_attr: "data-table-id"
+    row_selector: "tbody > tr[data-entity-id]"
+    entity_id_attr: "data-entity-id"
+    public_cell_selector: "td[data-public-attr]"
+    public_attr_name: "data-public-attr"
+    private_cell_selector: "td[data-private-attr]"
+    private_attr_name: "data-private-attr"
+    private_value_attr: "data-private-value"
+    disable_sort_controls: []
+
+  - name: l1_detail_page
+    url_pattern: "/task/[^/]+/item/[^/]+$"
+    page_kind: detail
+    table_selector: "[data-table-id]"
+    resource_id_attr: "data-table-id"
+    private_cell_selector: "[data-private-attr]"
+    private_attr_name: "data-private-attr"
+    private_value_attr: "data-private-value"
+    disable_sort_controls: []

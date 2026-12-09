@@ -1,0 +1,137 @@
+# Experiment conditions and 4 single-factor rendering ablation presets.
+# All conditions are driven by the same middleware switches without branching code.
+
+conditions:
+  origin:
+    mask_values: false
+    preserve_order: true
+    preserve_color: true
+    preserve_bar_height: true
+    preserve_length: true
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private:
+    mask_values: true
+    preserve_order: true
+    preserve_color: true
+    preserve_bar_height: true
+    preserve_length: true
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  # Single-factor rendering ablations on top of masked & neutralized baseline:
+  # each preset retains ONLY one rendering feature to isolate its leakage contribution.
+  private_ablate_order:
+    mask_values: true
+    preserve_order: true
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_ablate_color:
+    mask_values: true
+    preserve_order: false
+    preserve_color: true
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_ablate_bar_height:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: true
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_ablate_length:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: true
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_local_llm:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: true
+    optional: true
+
+  private_basic_tool:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: true
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_basic_tool_budget:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: true
+    enable_combined_tool: false
+    enable_budget: true
+    enable_local_llm: false
+    optional: false
+
+  private_combined_tool:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: true
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_combined_tool_budget:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    enable_basic_tool: false
+    enable_combined_tool: true
+    enable_budget: true
+    enable_local_llm: false
+    optional: false

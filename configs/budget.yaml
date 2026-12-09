@@ -1,0 +1,12 @@
+# Unified budget policy for basic-tool and combined-tool.
+# Bucket key: (resource_id, attr). Repeated identical calls are charged normally.
+
+global_budget: 10
+
+weights:
+  cmp: 1
+  nth: 3
+  count: 3
+  top_k_per_k: 3
+  filter: 5
+  sum: 6
