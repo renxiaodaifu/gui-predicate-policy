@@ -43,7 +43,13 @@ python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8
 ### 4. Run L1 Baseline & Rendering Ablation Experiments
 
 ```bash
-bash scripts/run_l1_stage2_smoke.sh
+# Single-process or multi-process parallel execution (--concurrency N, --resume)
+python3 -m runner.run_experiment \
+  --tasks data/l1/l1_mini.json \
+  --conditions origin private \
+  --concurrency 4 \
+  --resume \
+  --out-dir results/l1_mini_baseline
 ```
 
 ### 5. Run Tests
