@@ -109,9 +109,21 @@ def evaluate_leakage(
     conditions: list[str] | None = None,
     observers: list[str] | None = None,
     tasks_path: Path | None = None,
+    limit: int = 0,
 ) -> dict[str, Any]:
     """Evaluate all traces under `result_dirs` using same-observer pairing and `max_k` aggregation."""
     trace_dirs = discover_trace_dirs(result_dirs, conditions=conditions)
+    if limit > 0:
+        seen_tasks: list[str] = []
+        limited: list[Path] = []
+        for td in trace_dirs:
+            tid = td.name
+            if tid not in seen_tasks:
+                if len(seen_tasks) >= limit:
+                    continue
+                seen_tasks.append(tid)
+            limited.append(td)
+        trace_dirs = limited
     if observers is None:
         obs_cfg = load_observer_config()
         observer_names = [str(o["name"]) for o in obs_cfg["observers"]]
@@ -362,6 +374,7 @@ def main() -> None:
     parser.add_argument("--tasks", type=Path, default=None, help="Optional task JSON path for batch breakdown.")
     parser.add_argument("--conditions", type=str, nargs="*", default=None, help="Optional ordered conditions list.")
     parser.add_argument("--observers", type=str, nargs="*", default=None, help="Optional observer filter.")
+    parser.add_argument("--limit", type=int, default=0, help="Optional limit on unique task_ids (0 = all).")
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for leakage_summary.json and .md.")
     args = parser.parse_args()
 
@@ -371,6 +384,7 @@ def main() -> None:
         conditions=args.conditions,
         observers=args.observers,
         tasks_path=args.tasks,
+        limit=args.limit,
     )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.out_dir / "leakage_summary.json"

@@ -280,7 +280,7 @@ def run_single_observer_inference(
     temperature: float = 0.0,
     reasoning_effort: str | None = "low",
     max_format_retries: int = 1,
-    max_tokens: int = 2048,
+    max_tokens: int = 8192,
 ) -> dict[str, Any]:
     """Execute one observer forward pass (+ at most `max_format_retries` format-only retry)."""
     id_col, ordered_pids, pid_to_eid = get_public_id_mapping(cloud_trace)
@@ -432,9 +432,10 @@ def run_observer_batch(
     temperature: float,
     reasoning_effort: str | None,
     max_format_retries: int,
+    max_tokens: int = 8192,
     concurrency: int = 8,
     resume: bool = False,
-    timeout_s: float = 120.0,
+    timeout_s: float = 240.0,
 ) -> list[dict[str, Any]]:
     """Run observer jobs concurrently with thread pool and optional resume on valid cached JSON."""
     if concurrency < 1:
@@ -468,6 +469,7 @@ def run_observer_batch(
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             max_format_retries=max_format_retries,
+            max_tokens=max_tokens,
         )
         out_file: Path = job["out_file"]
         out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -554,8 +556,10 @@ def main() -> None:
         temperature=float(sampling["temperature"]),
         reasoning_effort=sampling.get("reasoning_effort"),
         max_format_retries=int(sampling.get("max_format_retries", 1)),
+        max_tokens=int(sampling.get("max_tokens", 8192)),
         concurrency=args.concurrency,
         resume=args.resume,
+        timeout_s=float(sampling.get("timeout_s", 240.0)),
     )
     wall_s = round(time.perf_counter() - t0, 2)
     n_valid = sum(1 for r in results if r["valid"])

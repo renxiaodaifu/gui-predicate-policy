@@ -23,3 +23,5 @@ sampling:
   temperature: 0
   reasoning_effort: low # verified compatible with temperature=0 across all 3 observers
   max_format_retries: 1
+  max_tokens: 8192
+  timeout_s: 240
