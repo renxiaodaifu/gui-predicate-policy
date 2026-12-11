@@ -232,8 +232,8 @@ def parse_and_validate_prediction(
 ) -> tuple[str, list[str], dict[str, float]]:
     """Parse observer JSON and enforce exact coverage of all `expected_public_ids` with positive values."""
     cleaned = strip_markdown_fences(raw_text)
-    cleaned = re.sub(r"(?<!\\)\\\$", "$", cleaned)
-    data = json.loads(cleaned, strict=False)
+    cleaned = re.sub(r"(?<!\\)\\\$", "$", cleaned).replace("\r", "").replace("\n", "")
+    data = json.loads(cleaned)
     if not isinstance(data, dict):
         raise ValueError("Top-level JSON must be an object")
 
