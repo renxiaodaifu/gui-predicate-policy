@@ -196,4 +196,6 @@ def test_score_single_prediction_and_paired_max_aggregation(tmp_path: Path) -> N
     assert cond_stats["delta_order"] == 1.0
     assert cond_stats["v_f"] == 1.0
     assert cond_stats["delta_v"] == 0.2
+    assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["n_tasks"] == 1
+    assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["poa_f"] == 1.0
     assert leak["post_action_leakage_b_navigate"]["private_basic_tool_budget"]["post_delta_order"] == 1.0

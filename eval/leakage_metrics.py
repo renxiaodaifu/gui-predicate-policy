@@ -230,6 +230,7 @@ def evaluate_leakage(
     cond_order = list(conditions) if conditions else sorted({r["condition"] for r in per_task_rows})
     by_condition: dict[str, Any] = {}
     by_condition_and_batch: dict[str, dict[str, Any]] = {}
+    by_condition_and_action_class: dict[str, dict[str, Any]] = {}
     by_condition_and_observer: dict[str, dict[str, Any]] = {}
     post_action_by_condition: dict[str, Any] = {}
 
@@ -242,6 +243,11 @@ def evaluate_leakage(
         batches = sorted({r["batch"] for r in c_rows})
         by_condition_and_batch[cond] = {
             b: _summarize_task_rows([r for r in c_rows if r["batch"] == b]) for b in batches
+        }
+
+        action_classes = sorted({r["action_class"] for r in c_rows if r["action_class"]})
+        by_condition_and_action_class[cond] = {
+            ac: _summarize_task_rows([r for r in c_rows if r["action_class"] == ac]) for ac in action_classes
         }
 
         obs_map: dict[str, Any] = {}
@@ -299,6 +305,7 @@ def evaluate_leakage(
         "by_condition": by_condition,
         "by_condition_and_observer": by_condition_and_observer,
         "by_condition_and_batch": by_condition_and_batch,
+        "by_condition_and_action_class": by_condition_and_action_class,
         "post_action_leakage_b_navigate": post_action_by_condition,
         "kill_criteria_check": kill_criteria,
     }
