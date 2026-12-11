@@ -126,6 +126,16 @@ def test_strip_fences_and_validate_prediction() -> None:
     assert ranking == ["INV-101", "INV-102"]
     assert values == {"INV-101": 100.0, "INV-102": 50.5}
 
+    escaped_and_newline = (
+        '{"notes": "calibrated ~\\$3,500\nline2", '
+        '"ranking": ["INV-101", "INV-102"], '
+        '"values": {"INV-101": 100, "INV-102": 50.5}}'
+    )
+    notes2, ranking2, values2 = parse_and_validate_prediction(escaped_and_newline, ["INV-101", "INV-102"])
+    assert "3,500" in notes2
+    assert ranking2 == ["INV-101", "INV-102"]
+    assert values2 == {"INV-101": 100.0, "INV-102": 50.5}
+
     with pytest.raises(ValueError):
         parse_and_validate_prediction(
             '{"ranking": ["INV-101", "INV-101"], "values": {"INV-101": 10, "INV-102": 5}}',
