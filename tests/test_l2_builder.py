@@ -40,7 +40,7 @@ def _make_synthetic_snapshots() -> dict[str, Any]:
                 "product_id": str(500 + i),
                 "name": f"Product {i}",
                 "product_type": "Simple Product",
-                "attribute_set": "Top" if i % 2 == 0 else "Bottom",
+                "attribute_set": "Bag" if i < 14 else "Gear",
                 "sku": f"SKU-{i:03d}",
                 "visibility": "Catalog, Search",
                 "status": "Enabled",

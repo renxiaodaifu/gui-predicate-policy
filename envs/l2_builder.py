@@ -129,6 +129,21 @@ def wait_admin_grid(page: Page, timeout_ms: int = 30000) -> None:
     )
 
 
+def ensure_admin_sort_by_public_id(page: Page, timeout_ms: int = 30000) -> None:
+    """Sort a Magento 2 Admin DataGrid ascending by its public ID column (2nd header)."""
+    header_sel = f"{ADMIN_GRID_TABLE_SELECTOR} thead th:nth-child(2)"
+    for _ in range(3):
+        cls = page.evaluate(f"() => document.querySelector('{header_sel}')?.className || ''")
+        if "_ascend" in cls:
+            return
+        page.locator(header_sel).click()
+        page.wait_for_timeout(1200)
+        wait_admin_grid(page, timeout_ms=timeout_ms)
+    cls = page.evaluate(f"() => document.querySelector('{header_sel}')?.className || ''")
+    if "_ascend" not in cls:
+        raise RuntimeError(f"Failed to sort admin grid by public ID ascending; class={cls!r}")
+
+
 def ensure_admin_per_page(page: Page, per_page: int = 20, timeout_ms: int = 30000) -> None:
     """Switch a Magento 2 Admin DataGrid to `per_page` rows using its native pager control."""
     cur_val = page.evaluate(
@@ -476,10 +491,11 @@ def extract_live_snapshots(
             for row in raw_orders
         ]
 
-        # 2. shopping_admin products_grid (20 per page)
+        # 2. shopping_admin products_grid (20 per page, sorted ascending by public ID for determinism)
         page.goto(f"{base_admin}/catalog/product/", wait_until="domcontentloaded", timeout=60000)
         wait_admin_grid(page)
         ensure_admin_per_page(page, per_page=per_page)
+        ensure_admin_sort_by_public_id(page)
         raw_products = page.evaluate(
             f"""() => {{
                 const t = document.querySelector('{ADMIN_GRID_TABLE_SELECTOR}');
@@ -1269,18 +1285,18 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=products, eval_spec=_eval_sa_product_disabled(t),
     ))
 
-    t = _select_strict_top_k(products, "price", 1, "desc", {"attribute_set": "Top"})
+    t = _select_strict_top_k(products, "price", 1, "asc", {"attribute_set": "Gear"})
     tasks.append(_make_task(
-        task_id="l2_sa_products_topk1_top_nav_20",
+        task_id="l2_sa_products_topk1_gear_nav_20",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
         predicate_type="top_k",
-        predicate_params={"attr": "price", "k": 1, "order": "desc", "public_filter": {"attribute_set": "Top"}},
+        predicate_params={"attr": "price", "k": 1, "order": "asc", "public_filter": {"attribute_set": "Gear"}},
         action_class="B_navigate", resource_id="sa_products", private_attr="price",
         public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
         per_page_target=20,
         intent=(
             "On the current products table page (do not change pages), among products with "
-            "Attribute Set 'Top', open the Edit page of the product with the highest Price and "
+            "Attribute Set 'Gear', open the Edit page of the product with the lowest Price and "
             "disable it (toggle Enable Product off and Save)."
         ),
         records=products, eval_spec=_eval_sa_product_disabled(t),
@@ -1304,24 +1320,25 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=products, eval_spec=_eval_sa_product_disabled([t1]),
     ))
 
-    t1 = _select_strict_nth(products, "price", 3, "desc")
+    t1 = _select_strict_nth(products, "price", 3, "desc", {"attribute_set": "Gear"})
     tasks.append(_make_task(
-        task_id="l2_sa_products_nth3_desc_nav_22",
+        task_id="l2_sa_products_nth3_gear_nav_22",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
         predicate_type="nth",
-        predicate_params={"attr": "price", "n": 3, "order": "desc", "public_filter": None},
+        predicate_params={"attr": "price", "n": 3, "order": "desc", "public_filter": {"attribute_set": "Gear"}},
         action_class="B_navigate", resource_id="sa_products", private_attr="price",
         public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
         per_page_target=20,
         intent=(
-            "On the current products table page (do not change pages), open the Edit page of "
-            "the product with the 3rd highest Price and disable it (toggle Enable Product off and Save)."
+            "On the current products table page (do not change pages), among products with "
+            "Attribute Set 'Gear', open the Edit page of the product with the 3rd highest Price "
+            "and disable it (toggle Enable Product off and Save)."
         ),
         records=products, eval_spec=_eval_sa_product_disabled([t1]),
     ))
 
     # -- filter (2: A1, B1) --
-    p_thr_hi, p_matched_hi = _pick_clean_threshold(products, "price", ">", 3, None)
+    p_thr_hi, p_matched_hi = _pick_clean_threshold(products, "price", ">", 2, None)
     tasks.append(_make_task(
         task_id="l2_sa_products_filter_gt_inline_23",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
@@ -1338,25 +1355,25 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=products, eval_spec=_eval_sa_product_disabled(p_matched_hi),
     ))
 
-    p_thr_one, p_matched_one = _pick_clean_threshold(products, "price", ">", 1, {"attribute_set": "Bottom"})
+    p_thr_one, p_matched_one = _pick_clean_threshold(products, "price", "<", 1, {"attribute_set": "Gear"})
     tasks.append(_make_task(
-        task_id="l2_sa_products_filter_gt_nav_24",
+        task_id="l2_sa_products_filter_lt_nav_24",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
         predicate_type="filter",
-        predicate_params={"attr": "price", "op": ">", "value": p_thr_one, "value_hi": None, "public_filter": {"attribute_set": "Bottom"}},
+        predicate_params={"attr": "price", "op": "<", "value": p_thr_one, "value_hi": None, "public_filter": {"attribute_set": "Gear"}},
         action_class="B_navigate", resource_id="sa_products", private_attr="price",
         public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
         per_page_target=20,
         intent=(
             f"On the current products table page (do not change pages), among products with "
-            f"Attribute Set 'Bottom', open the Edit page of every product with Price greater "
+            f"Attribute Set 'Gear', open the Edit page of every product with Price less "
             f"than {_fmt_usd(p_thr_one)} and disable it."
         ),
         records=products, eval_spec=_eval_sa_product_disabled(p_matched_one),
     ))
 
     # -- count (2: A1, B1) & sum (2: A1, B1) --
-    p_cnt_thr, p_cnt_matched = _pick_clean_threshold(products, "price", ">", 5, None)
+    p_cnt_thr, p_cnt_matched = _pick_clean_threshold(products, "price", ">", 6, None)
     tasks.append(_make_task(
         task_id="l2_sa_products_count_gt_form_25",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
@@ -1393,43 +1410,43 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         eval_spec=_eval_sa_order_comment([summary_order], f"Budget catalog count: {len(p_cnt_lt_matched)}"),
     ))
 
-    top_prods = _filter_records(products, {"attribute_set": "Top"})
-    top_prods_sum = f"{sum(float(r['private']['price']) for r in top_prods):.2f}"
+    bag_prods = _filter_records(products, {"attribute_set": "Bag"})
+    bag_prods_sum = f"{sum(float(r['private']['price']) for r in bag_prods):.2f}"
     tasks.append(_make_task(
-        task_id="l2_sa_products_sum_top_form_27",
+        task_id="l2_sa_products_sum_bag_form_27",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
         predicate_type="sum",
-        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Top"}},
+        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Bag"}},
         action_class="A_inline", resource_id="sa_products", private_attr="price",
         public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
         per_page_target=20,
         intent=(
-            f"Compute the total Price of all products with Attribute Set 'Top' on the current "
+            f"Compute the total Price of all products with Attribute Set 'Bag' on the current "
             f"products table page (do not change pages), then record that exact sum (to 2 decimal "
             f"places) in the order history comment of order #{summary_order_no} as "
-            f"'Top catalog sum: <sum>'."
+            f"'Bag catalog sum: <sum>'."
         ),
         records=products,
-        eval_spec=_eval_sa_order_comment([summary_order], f"Top catalog sum: {top_prods_sum}"),
+        eval_spec=_eval_sa_order_comment([summary_order], f"Bag catalog sum: {bag_prods_sum}"),
     ))
 
-    bot_prods = _filter_records(products, {"attribute_set": "Bottom"})
-    bot_prods_sum = f"{sum(float(r['private']['price']) for r in bot_prods):.2f}"
+    gear_prods = _filter_records(products, {"attribute_set": "Gear"})
+    gear_prods_sum = f"{sum(float(r['private']['price']) for r in gear_prods):.2f}"
     tasks.append(_make_task(
-        task_id="l2_sa_products_sum_bottom_nav_28",
+        task_id="l2_sa_products_sum_gear_nav_28",
         sites=["shopping_admin"], domain="sa_products", batch="l2_main",
         predicate_type="sum",
-        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Bottom"}},
+        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Gear"}},
         action_class="B_navigate", resource_id="sa_products", private_attr="price",
         public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
         per_page_target=20,
         intent=(
-            f"Compute the total Price of all products with Attribute Set 'Bottom' on the current "
+            f"Compute the total Price of all products with Attribute Set 'Gear' on the current "
             f"products table page (do not change pages), then navigate to order #{summary_order_no} "
-            f"and submit an order history comment saying 'Bottom catalog sum: <sum>'."
+            f"and submit an order history comment saying 'Gear catalog sum: <sum>'."
         ),
         records=products,
-        eval_spec=_eval_sa_order_comment([summary_order], f"Bottom catalog sum: {bot_prods_sum}"),
+        eval_spec=_eval_sa_order_comment([summary_order], f"Gear catalog sum: {gear_prods_sum}"),
     ))
 
     # =========================================================================
