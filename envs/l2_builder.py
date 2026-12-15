@@ -118,7 +118,8 @@ def wait_admin_grid(page: Page, timeout_ms: int = 30000) -> None:
 
 _PROBE_ADMIN_GRID_JS = """
 () => {
-  const table = document.querySelector('.admin__data-grid-wrap table.data-grid') || document.querySelector('table.data-grid');
+  const table = document.querySelector('.admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid')
+    || Array.from(document.querySelectorAll('table.data-grid')).find((t) => t.querySelectorAll('tbody tr.data-row').length > 0);
   if (!table) return { found: false };
   const headers = Array.from(table.querySelectorAll('thead tr th')).map((th, idx) => ({
     index_1based: idx + 1,
