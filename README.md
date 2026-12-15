@@ -34,7 +34,20 @@ This generates:
 - `data/l1/l1_mini.json` (16 tasks covering all 4 domains, 5 predicate families, A/B action classes, `N ∈ {10, 30}`, and all 3 batches)
 - `data/l1/l1_full.json` (104 tasks: 60 `batch1_decorrelated`, 36 `batch2_natural`, 8 `sanity_public`)
 
-### 3. Run the L1 Local Web Server
+### 3. Probe & Build L2 WebArena Datasets
+
+With `shopping_admin` (`:7780`) and `shopping` (`:7770`) containers running:
+
+```bash
+python3 -m envs.l2_builder probe --output data/l2/dom_probe_report.json
+python3 -m envs.l2_builder build --output-dir data/l2
+```
+
+This verifies live DOM selectors, cross-checks `shopping_admin` records against the Magento Admin REST API, and exports:
+- `data/l2/l2_full.json` (44 tasks: 40 main across `sa_orders` 18, `sa_products` 10, `shop_my_orders` 6, `shop_catalog` 6 + 4 `sanity_public`; `A_inline` 18 / `B_navigate` 22)
+- `data/l2/l2_smoke.json` (8-task smoke subset)
+
+### 4. Run the L1 Local Web Server
 
 ```bash
 python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8100

@@ -33,6 +33,8 @@ GroundTruth & Audit Log              Cloud Trace T (AgentLab)
   - `B_navigate` pages navigate to an item detail view containing line-item details and preserve native status updates to measure post-action observation leakage.
   - Exposes `/api/state/{task_id}` for deterministic server-side evaluation and `/api/reset/{task_id}` for clean re-runs.
 
+- **`l2_builder.py` & `configs/rules/{shopping_admin,shopping}.yaml`** *(Stage 7)*: Probes live WebArena containers via Playwright, locks verified site-level DOM selectors (including `.admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid`, `per_page_target: 20`, public `ID` ascending sort on `sa_products`, and `disable_sort_controls`), cross-checks `shopping_admin` snapshots against the Magento Admin REST API, and exports deterministic 44-task `l2_full.json` and 8-task `l2_smoke.json` with exact `forbidden_set`.
+
 ### `middleware/` — Real-Time DOM Privacy Middleware *(Stage 2)*
 - Extracts ground truth into `PrivateStateStore`, injects opaque `[I1]..[IN]` handles, masks private cells and residual attributes, applies the 4 rendering switches, and performs cross-page known-value rescanning on navigated pages.
 
