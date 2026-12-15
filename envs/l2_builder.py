@@ -118,7 +118,7 @@ def wait_admin_grid(page: Page, timeout_ms: int = 30000) -> None:
 
 _PROBE_ADMIN_GRID_JS = """
 () => {
-  const table = document.querySelector('table.data-grid');
+  const table = document.querySelector('.admin__data-grid-wrap table.data-grid') || document.querySelector('table.data-grid');
   if (!table) return { found: false };
   const headers = Array.from(table.querySelectorAll('thead tr th')).map((th, idx) => ({
     index_1based: idx + 1,
@@ -127,7 +127,7 @@ _PROBE_ADMIN_GRID_JS = """
     sortable: th.classList.contains('_sortable'),
   }));
   const rows = Array.from(table.querySelectorAll('tbody tr.data-row'));
-  const sampleRows = rows.slice(0, 5).map((tr) => {
+  const sampleRows = rows.slice(0, 20).map((tr) => {
     const cells = Array.from(tr.querySelectorAll('td')).map((td, idx) => ({
       index_1based: idx + 1,
       text: td.innerText.trim(),
@@ -294,10 +294,14 @@ def probe_live_dom(
     orders_api = admin_rest_get(admin_base, token, "orders?searchCriteria[pageSize]=3")
     invoices_api = admin_rest_get(admin_base, token, "invoices?searchCriteria[pageSize]=3")
     products_api = admin_rest_get(admin_base, token, "products?searchCriteria[pageSize]=3")
+    customers_api = admin_rest_get(admin_base, token, "customers/search?searchCriteria[pageSize]=3")
+    creditmemos_api = admin_rest_get(admin_base, token, "creditmemos?searchCriteria[pageSize]=3")
     report["rest_check"] = {
         "orders_total_count": orders_api.get("total_count"),
         "invoices_total_count": invoices_api.get("total_count"),
         "products_total_count": products_api.get("total_count"),
+        "customers_total_count": customers_api.get("total_count"),
+        "creditmemos_total_count": creditmemos_api.get("total_count"),
     }
 
     with sync_playwright() as p:
