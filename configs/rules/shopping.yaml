@@ -1,0 +1,62 @@
+# Site-level DOM annotation rules for WebArena shopping storefront (OneStopShop / Magento 2).
+# All selectors below have been verified against live container DOM on cocoa (:7770).
+site: shopping
+rules:
+  - name: my_orders_list
+    url_pattern: "(?<!/admin)/sales/order/history/(\\?.*)?$"
+    page_kind: table
+    resource_id: shop_my_orders
+    table_selector: "table#my-orders-table"
+    row_selector: "tbody tr"
+    entity_id_selector: "td.col.id"
+    row_detail_link: "td.col.actions a.action.view"
+    public_fields:
+      order_no: "td.col.id"
+      date: "td.col.date"
+      status: "td.col.status"
+    private_fields:
+      order_total:
+        selector: "td.col.total .price"
+        value_type: currency_float
+        strip_attributes:
+          - title
+          - aria-label
+          - data-price-amount
+    disable_sort_controls: []
+
+  - name: my_order_detail
+    url_pattern: "(?<!/admin)/sales/order/view/order_id/\\d+/"
+    page_kind: detail
+    resource_id: shop_my_orders
+    mask_selectors:
+      - ".order-details-items.ordered .price"
+      - ".price"
+    enable_known_value_rescan: true
+
+  - name: catalog_list
+    url_pattern: "^https?://[^/]+/(?!admin/|sales/|customer/|checkout/|contact)(?:catalogsearch/result/|.+\\.html(\\?.*)?$)"
+    page_kind: table
+    resource_id: shop_catalog
+    table_selector: "ol.products.list.items"
+    row_selector: "li.product-item"
+    entity_id_selector: "a.product-item-link"
+    row_detail_link: "a.product-item-link"
+    public_fields:
+      name: "a.product-item-link"
+    private_fields:
+      price:
+        selector: ".price-box .price"
+        value_type: currency_float
+        strip_attributes:
+          - title
+          - aria-label
+          - data-price-amount
+    mask_selectors:
+      - ".price-box .price"
+      - "[data-price-amount]"
+      - ".rating-result"
+    disable_sort_controls:
+      - "select#sorter"
+      - "a.sorter-action"
+      - ".filter-options-item"
+    enable_known_value_rescan: true

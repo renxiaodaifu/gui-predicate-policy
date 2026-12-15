@@ -2,12 +2,14 @@
 
 Subcommands:
 - `probe`: Logs into `shopping_admin` and `shopping` via Playwright, inspects all
-  5 target list pages and their detail/edit pages, verifies `[VERIFY_ON_LIVE_DOM]`
-  selectors, and writes a structured JSON report.
-- `build`: Extracts live first-page snapshots from the 5 target pages,
+  target list pages and their detail/edit pages, verifies live DOM selectors,
+  and writes a structured JSON report.
+- `build`: Extracts live first-page snapshots (20 rows/page for shopping_admin
+  grids, 10 rows for shopping my orders, 12 items/page for shopping categories),
   cross-checks `shopping_admin` records against the Magento Admin REST API,
-  constructs the 40 main + 4 sanity_public L2 tasks (with exact `records` and
-  `forbidden_set`), and exports `l2_full.json` and `l2_smoke.json`.
+  constructs the 40 main + 4 sanity_public L2 tasks (A18 / B22; 12 top_k,
+  11 nth, 8 filter, 4 count, 5 sum) with exact `records` and `forbidden_set`,
+  and exports `l2_full.json` and `l2_smoke.json`.
 """
 
 from __future__ import annotations
@@ -15,11 +17,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from playwright.sync_api import Page, sync_playwright
+
+from envs.l1_generator import compute_forbidden_set
 
 DEFAULT_ADMIN_URL = "http://localhost:7780/admin"
 DEFAULT_ADMIN_BASE = "http://localhost:7780"
@@ -30,9 +35,16 @@ DEFAULT_ADMIN_PASS = "admin1234"
 DEFAULT_SHOP_EMAIL = "emma.lopez@gmail.com"
 DEFAULT_SHOP_PASS = "Password.123"
 
+CATALOG_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("beauty_personal_care", "/beauty-personal-care.html"),
+    ("oral_care", "/beauty-personal-care/oral-care.html"),
+)
+
+ADMIN_GRID_TABLE_SELECTOR = ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
+
 
 def parse_currency(raw: str) -> float:
-    """Parse a currency string such as '$1,234.56' into a float."""
+    """Parse a currency string such as '$1,234.56' into a rounded float."""
     cleaned = re.sub(r"[^0-9.\-]", "", raw)
     if not cleaned:
         raise ValueError(f"Cannot parse currency value from {raw!r}")
@@ -102,7 +114,7 @@ def login_shopping(
 
 def wait_admin_grid(page: Page, timeout_ms: int = 30000) -> None:
     """Wait for a Magento 2 Admin knockout DataGrid to finish loading rows."""
-    page.wait_for_selector("table.data-grid tbody tr.data-row", timeout=timeout_ms)
+    page.wait_for_selector(f"{ADMIN_GRID_TABLE_SELECTOR} tbody tr.data-row", timeout=timeout_ms)
     page.wait_for_function(
         """() => {
             const masks = document.querySelectorAll('.admin__data-grid-loading-mask');
@@ -110,10 +122,30 @@ def wait_admin_grid(page: Page, timeout_ms: int = 30000) -> None:
                 const style = window.getComputedStyle(m);
                 if (style.display !== 'none' && style.visibility !== 'hidden') return false;
             }
-            return document.querySelectorAll('table.data-grid tbody tr.data-row').length > 0;
+            const t = document.querySelector('.admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid');
+            return t !== null && t.querySelectorAll('tbody tr.data-row').length > 0;
         }""",
         timeout=timeout_ms,
     )
+
+
+def ensure_admin_per_page(page: Page, per_page: int = 20, timeout_ms: int = 30000) -> None:
+    """Switch a Magento 2 Admin DataGrid to `per_page` rows using its native pager control."""
+    cur_val = page.evaluate(
+        "() => document.querySelector('.admin__data-grid-pager-wrap .selectmenu-value input')?.value || ''"
+    )
+    if str(cur_val).strip() == str(per_page):
+        return
+    page.locator(".admin__data-grid-pager-wrap .selectmenu-toggle").first.click()
+    page.locator(".admin__data-grid-pager-wrap .selectmenu-item-action", has_text=str(per_page)).first.click()
+    page.wait_for_function(
+        f"""() => {{
+            const t = document.querySelector('{ADMIN_GRID_TABLE_SELECTOR}');
+            return t !== null && t.querySelectorAll('tbody tr.data-row').length === {per_page};
+        }}""",
+        timeout=timeout_ms,
+    )
+    wait_admin_grid(page, timeout_ms=timeout_ms)
 
 
 _PROBE_ADMIN_GRID_JS = """
@@ -238,7 +270,7 @@ _PROBE_SHOP_MY_ORDERS_JS = """
 _PROBE_SHOP_CATALOG_JS = """
 () => {
   const items = Array.from(document.querySelectorAll('ol.products.list.items > li.product-item'));
-  const parsed = items.slice(0, 6).map((li) => {
+  const parsed = items.map((li) => {
     const priceBox = li.querySelector('.price-box');
     const priceEl = li.querySelector('.price-box .price');
     const priceWrapper = li.querySelector('[data-price-amount]');
@@ -287,10 +319,9 @@ def probe_live_dom(
     shop_url: str = DEFAULT_SHOP_URL,
     output_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Run Playwright live DOM verification across all 5 L2 pages and detail views."""
+    """Run Playwright live DOM verification across all L2 pages and detail views."""
     report: dict[str, Any] = {"shopping_admin": {}, "shopping": {}, "rest_check": {}}
 
-    # 1. Verify Admin REST API endpoints
     token = get_admin_rest_token(admin_base)
     orders_api = admin_rest_get(admin_base, token, "orders?searchCriteria[pageSize]=3")
     invoices_api = admin_rest_get(admin_base, token, "invoices?searchCriteria[pageSize]=3")
@@ -310,7 +341,6 @@ def probe_live_dom(
         context = browser.new_context(viewport={"width": 1280, "height": 900})
         page = context.new_page()
 
-        # 2. shopping_admin: login & probe 3 grids + 3 detail/edit pages
         login_shopping_admin(page, admin_url)
         base_admin = admin_url.rstrip("/")
 
@@ -330,7 +360,6 @@ def probe_live_dom(
                 page.wait_for_load_state("networkidle", timeout=60000)
                 report["shopping_admin"][f"{name}_detail"] = page.evaluate(_PROBE_DETAIL_PRICES_JS)
 
-        # 3. shopping: login & probe my_orders, order detail, contact form, and catalog pages
         login_shopping(page, shop_url)
         base_shop = shop_url.rstrip("/")
 
@@ -339,7 +368,6 @@ def probe_live_dom(
         my_orders_info = page.evaluate(_PROBE_SHOP_MY_ORDERS_JS)
         report["shopping"]["my_orders_list"] = my_orders_info
 
-        # Open first order detail
         if my_orders_info.get("rows"):
             first_links = my_orders_info["rows"][0]["cells"][-1]["links"]
             view_href = next((lnk["href"] for lnk in first_links if "view" in (lnk["href"] or "")), None)
@@ -348,7 +376,6 @@ def probe_live_dom(
                 page.wait_for_load_state("networkidle", timeout=60000)
                 report["shopping"]["my_order_detail"] = page.evaluate(_PROBE_DETAIL_PRICES_JS)
 
-        # Probe /contact form
         page.goto(f"{base_shop}/contact", wait_until="domcontentloaded", timeout=60000)
         page.wait_for_load_state("networkidle", timeout=60000)
         report["shopping"]["contact_page"] = page.evaluate(
@@ -360,34 +387,15 @@ def probe_live_dom(
             })"""
         )
 
-        # Discover real category links from homepage nav menu
-        page.goto(f"{base_shop}/", wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_load_state("networkidle", timeout=60000)
-        nav_links: list[dict[str, str]] = page.evaluate(
-            """() => Array.from(document.querySelectorAll('nav.navigation a[href$=".html"]')).map((a) => ({
-                text: a.innerText.trim(),
-                href: a.getAttribute('href'),
-            })).slice(0, 40)"""
-        )
-        report["shopping"]["discovered_categories"] = nav_links
-
-        # Probe first 3 candidate categories with products
         probed_cats = []
-        for cat in nav_links:
-            if len(probed_cats) >= 3:
-                break
-            href = cat["href"]
-            if not href:
-                continue
-            page.goto(href, wait_until="domcontentloaded", timeout=60000)
+        for label, rel_path in CATALOG_CATEGORIES:
+            page.goto(f"{base_shop}{rel_path}", wait_until="domcontentloaded", timeout=60000)
             page.wait_for_load_state("networkidle", timeout=60000)
             cat_info = page.evaluate(_PROBE_SHOP_CATALOG_JS)
-            if cat_info.get("item_count", 0) >= 8:
-                cat_info["category_label"] = cat["text"]
-                probed_cats.append(cat_info)
+            cat_info["category_label"] = label
+            probed_cats.append(cat_info)
         report["shopping"]["catalog_samples"] = probed_cats
 
-        # Open first product detail from first probed category
         if probed_cats and probed_cats[0]["sample_items"]:
             prod_href = probed_cats[0]["sample_items"][0]["href"]
             if prod_href:
@@ -403,6 +411,1363 @@ def probe_live_dom(
     return report
 
 
+# ---------------------------------------------------------------------------
+# Snapshot Extraction & Magento REST API Cross-Check
+# ---------------------------------------------------------------------------
+
+def extract_live_snapshots(
+    admin_url: str = DEFAULT_ADMIN_URL,
+    admin_base: str = DEFAULT_ADMIN_BASE,
+    shop_url: str = DEFAULT_SHOP_URL,
+    per_page: int = 20,
+) -> dict[str, Any]:
+    """Extract live first-page candidate snapshots from all L2 pages and cross-check via REST."""
+    snapshots: dict[str, Any] = {}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        page = context.new_page()
+
+        # 1. shopping_admin orders_grid (20 per page)
+        login_shopping_admin(page, admin_url)
+        base_admin = admin_url.rstrip("/")
+
+        page.goto(f"{base_admin}/sales/order/", wait_until="domcontentloaded", timeout=60000)
+        wait_admin_grid(page)
+        ensure_admin_per_page(page, per_page=per_page)
+        raw_orders = page.evaluate(
+            f"""() => {{
+                const t = document.querySelector('{ADMIN_GRID_TABLE_SELECTOR}');
+                return Array.from(t.querySelectorAll('tbody tr.data-row')).map((tr) => {{
+                    const tds = Array.from(tr.querySelectorAll('td'));
+                    const cb = tr.querySelector("input[data-action='select-row']");
+                    const link = tds[9]?.querySelector('a.action-menu-item');
+                    return {{
+                        entity_id_num: cb ? cb.value : null,
+                        order_no: tds[1]?.innerText.trim() || '',
+                        purchase_date: tds[3]?.innerText.trim() || '',
+                        bill_to_name: tds[4]?.innerText.trim() || '',
+                        ship_to_name: tds[5]?.innerText.trim() || '',
+                        grand_total_base: tds[6]?.innerText.trim() || '',
+                        grand_total_purchased: tds[7]?.innerText.trim() || '',
+                        status: tds[8]?.innerText.trim() || '',
+                        detail_href: link ? link.getAttribute('href') : '',
+                    }};
+                }});
+            }}"""
+        )
+        snapshots["sa_orders"] = [
+            {
+                "entity_id": row["order_no"],
+                "dom_id": str(row["entity_id_num"]),
+                "detail_url": f"__SHOPPING_ADMIN__/sales/order/view/order_id/{row['entity_id_num']}/",
+                "public": {
+                    "order_no": row["order_no"],
+                    "purchase_date": row["purchase_date"],
+                    "bill_to_name": row["bill_to_name"],
+                    "ship_to_name": row["ship_to_name"],
+                    "status": row["status"],
+                },
+                "private": {
+                    "grand_total": parse_currency(row["grand_total_purchased"]),
+                },
+            }
+            for row in raw_orders
+        ]
+
+        # 2. shopping_admin products_grid (20 per page)
+        page.goto(f"{base_admin}/catalog/product/", wait_until="domcontentloaded", timeout=60000)
+        wait_admin_grid(page)
+        ensure_admin_per_page(page, per_page=per_page)
+        raw_products = page.evaluate(
+            f"""() => {{
+                const t = document.querySelector('{ADMIN_GRID_TABLE_SELECTOR}');
+                return Array.from(t.querySelectorAll('tbody tr.data-row')).map((tr) => {{
+                    const tds = Array.from(tr.querySelectorAll('td'));
+                    const cb = tr.querySelector("input[data-action='select-row']");
+                    const link = tds[14]?.querySelector('a.action-menu-item');
+                    return {{
+                        entity_id_num: cb ? cb.value : (tds[1]?.innerText.trim() || ''),
+                        product_id: tds[1]?.innerText.trim() || '',
+                        name: tds[3]?.innerText.trim() || '',
+                        product_type: tds[4]?.innerText.trim() || '',
+                        attribute_set: tds[5]?.innerText.trim() || '',
+                        sku: tds[6]?.innerText.trim() || '',
+                        price: tds[7]?.innerText.trim() || '',
+                        visibility: tds[10]?.innerText.trim() || '',
+                        status: tds[11]?.innerText.trim() || '',
+                        detail_href: link ? link.getAttribute('href') : '',
+                    }};
+                }});
+            }}"""
+        )
+        snapshots["sa_products"] = [
+            {
+                "entity_id": row["sku"],
+                "dom_id": str(row["product_id"]),
+                "detail_url": f"__SHOPPING_ADMIN__/catalog/product/edit/id/{row['product_id']}/",
+                "public": {
+                    "product_id": row["product_id"],
+                    "name": row["name"],
+                    "product_type": row["product_type"],
+                    "attribute_set": row["attribute_set"],
+                    "sku": row["sku"],
+                    "visibility": row["visibility"],
+                    "status": row["status"],
+                },
+                "private": {
+                    "price": parse_currency(row["price"]),
+                },
+            }
+            for row in raw_products
+        ]
+
+        # 3. shopping my_orders_list (10 rows)
+        login_shopping(page, shop_url)
+        base_shop = shop_url.rstrip("/")
+
+        page.goto(f"{base_shop}/sales/order/history/", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_load_state("networkidle", timeout=60000)
+        raw_my_orders = page.evaluate(
+            """() => Array.from(document.querySelectorAll('table#my-orders-table tbody tr')).map((tr) => {
+                const viewLink = tr.querySelector('td.col.actions a.action.view');
+                const href = viewLink ? viewLink.getAttribute('href') : '';
+                const m = href.match(/order_id\\/(\\d+)/);
+                return {
+                    order_no: tr.querySelector('td.col.id')?.innerText.trim() || '',
+                    date: tr.querySelector('td.col.date')?.innerText.trim() || '',
+                    order_total: tr.querySelector('td.col.total .price')?.innerText.trim() || '',
+                    status: tr.querySelector('td.col.status')?.innerText.trim() || '',
+                    order_id: m ? m[1] : '',
+                };
+            })"""
+        )
+        snapshots["shop_my_orders"] = [
+            {
+                "entity_id": row["order_no"],
+                "dom_id": row["order_id"],
+                "detail_url": f"__SHOPPING__/sales/order/view/order_id/{row['order_id']}/",
+                "public": {
+                    "order_no": row["order_no"],
+                    "date": row["date"],
+                    "status": row["status"],
+                },
+                "private": {
+                    "order_total": parse_currency(row["order_total"]),
+                },
+            }
+            for row in raw_my_orders
+        ]
+
+        # 4. shopping catalog categories (12 items each)
+        for cat_key, rel_path in CATALOG_CATEGORIES:
+            page.goto(f"{base_shop}{rel_path}", wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_load_state("networkidle", timeout=60000)
+            raw_cat = page.evaluate(_PROBE_SHOP_CATALOG_JS)
+            cat_records = []
+            for idx, item in enumerate(raw_cat["sample_items"], start=1):
+                href = item["href"] or ""
+                rel_item_path = urllib.parse.urlparse(href).path
+                slug = rel_item_path.strip("/").removesuffix(".html")
+                cat_records.append(
+                    {
+                        "entity_id": slug or f"{cat_key}_{idx:02d}",
+                        "dom_id": str(idx),
+                        "detail_url": f"__SHOPPING__{rel_item_path}",
+                        "public": {
+                            "name": item["name"],
+                        },
+                        "private": {
+                            "price": parse_currency(item["price_text"]),
+                        },
+                    }
+                )
+            snapshots[f"shop_catalog_{cat_key}"] = {
+                "start_url": f"__SHOPPING__{rel_path}",
+                "records": cat_records,
+            }
+
+        browser.close()
+
+    # Cross-check shopping_admin orders & products against Magento Admin REST API
+    snapshots["rest_verification"] = verify_snapshots_with_rest(
+        admin_base=admin_base,
+        orders=snapshots["sa_orders"],
+        products=snapshots["sa_products"],
+    )
+    return snapshots
+
+
+def verify_snapshots_with_rest(
+    admin_base: str,
+    orders: list[dict[str, Any]],
+    products: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Cross-check DOM-extracted orders and products against the Magento Admin REST API."""
+    token = get_admin_rest_token(admin_base)
+
+    order_checked = 0
+    for rec in orders:
+        order_id = rec["dom_id"]
+        api_obj = admin_rest_get(admin_base, token, f"orders/{order_id}")
+        api_total = round(float(api_obj["grand_total"]), 2)
+        dom_total = round(float(rec["private"]["grand_total"]), 2)
+        if abs(api_total - dom_total) > 0.01:
+            raise AssertionError(
+                f"Order {rec['entity_id']} (id={order_id}) grand_total mismatch: "
+                f"DOM={dom_total} vs REST={api_total}"
+            )
+        order_checked += 1
+
+    product_checked = 0
+    for rec in products:
+        sku_enc = urllib.parse.quote(rec["public"]["sku"], safe="")
+        api_obj = admin_rest_get(admin_base, token, f"products/{sku_enc}")
+        # Configurable products store price on children rather than the parent REST field;
+        # verify REST price whenever the parent exposes a positive numeric price.
+        api_price_raw = api_obj.get("price")
+        if api_price_raw is not None and float(api_price_raw) > 0:
+            api_price = round(float(api_price_raw), 2)
+            dom_price = round(float(rec["private"]["price"]), 2)
+            if abs(api_price - dom_price) > 0.01:
+                raise AssertionError(
+                    f"Product {rec['entity_id']} price mismatch: DOM={dom_price} vs REST={api_price}"
+                )
+        product_checked += 1
+
+    return {
+        "orders_verified": order_checked,
+        "orders_total": len(orders),
+        "products_verified": product_checked,
+        "products_total": len(products),
+        "all_passed": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pure Deterministic Task Builder (Testable Offline From Snapshots)
+# ---------------------------------------------------------------------------
+
+def _filter_records(
+    records: list[dict[str, Any]],
+    public_filter: dict[str, str] | None,
+) -> list[dict[str, Any]]:
+    if not public_filter:
+        return list(records)
+    return [
+        r for r in records
+        if all(r["public"].get(k) == v for k, v in public_filter.items())
+    ]
+
+
+def _select_strict_top_k(
+    records: list[dict[str, Any]],
+    attr: str,
+    k: int,
+    order: str,
+    public_filter: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Select top-k records and assert strict separation at the k / k+1 boundary."""
+    cand = _filter_records(records, public_filter)
+    ranked = sorted(cand, key=lambda r: float(r["private"][attr]), reverse=(order == "desc"))
+    if len(ranked) <= k:
+        raise ValueError(f"Not enough candidates ({len(ranked)}) for top_k={k}")
+    boundary_in = float(ranked[k - 1]["private"][attr])
+    boundary_out = float(ranked[k]["private"][attr])
+    if boundary_in == boundary_out:
+        raise ValueError(
+            f"Tie at top_k={k} ({order}) boundary on {attr}: {boundary_in} == {boundary_out}"
+        )
+    return ranked[:k]
+
+
+def _select_strict_nth(
+    records: list[dict[str, Any]],
+    attr: str,
+    n: int,
+    order: str,
+    public_filter: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Select the n-th ranked record (1-based) and assert no ties with its neighbors."""
+    cand = _filter_records(records, public_filter)
+    ranked = sorted(cand, key=lambda r: float(r["private"][attr]), reverse=(order == "desc"))
+    if n < 1 or n > len(ranked):
+        raise ValueError(f"Invalid nth={n} for {len(ranked)} candidates")
+    val = float(ranked[n - 1]["private"][attr])
+    if n > 1 and float(ranked[n - 2]["private"][attr]) == val:
+        raise ValueError(f"Tie above nth={n} ({order}) on {attr}: {val}")
+    if n < len(ranked) and float(ranked[n]["private"][attr]) == val:
+        raise ValueError(f"Tie below nth={n} ({order}) on {attr}: {val}")
+    return ranked[n - 1]
+
+
+def _pick_clean_threshold(
+    records: list[dict[str, Any]],
+    attr: str,
+    op: str,
+    target_count: int,
+    public_filter: dict[str, str] | None = None,
+) -> tuple[float, list[dict[str, Any]]]:
+    """Pick a clean threshold strictly separating `target_count` matching records."""
+    cand = _filter_records(records, public_filter)
+    vals = sorted(float(r["private"][attr]) for r in cand)
+    if target_count <= 0 or target_count >= len(vals):
+        raise ValueError(f"Invalid target_count={target_count} for {len(vals)} candidates")
+
+    if op == ">":
+        # Top target_count elements have value > threshold
+        high_val = vals[-target_count]
+        low_val = vals[-target_count - 1]
+        if high_val == low_val:
+            # Shift count slightly to find a clean gap
+            for delta in (1, -1, 2, -2):
+                tc = target_count + delta
+                if 1 <= tc < len(vals) and vals[-tc] > vals[-tc - 1]:
+                    high_val, low_val = vals[-tc], vals[-tc - 1]
+                    break
+            else:
+                raise ValueError(f"Cannot find clean '>' gap on {attr}")
+        thr = _midpoint_threshold(low_val, high_val)
+        matched = [r for r in cand if float(r["private"][attr]) > thr]
+    elif op == "<":
+        low_val = vals[target_count - 1]
+        high_val = vals[target_count]
+        if low_val == high_val:
+            for delta in (1, -1, 2, -2):
+                tc = target_count + delta
+                if 1 <= tc < len(vals) and vals[tc - 1] < vals[tc]:
+                    low_val, high_val = vals[tc - 1], vals[tc]
+                    break
+            else:
+                raise ValueError(f"Cannot find clean '<' gap on {attr}")
+        thr = _midpoint_threshold(low_val, high_val)
+        matched = [r for r in cand if float(r["private"][attr]) < thr]
+    else:
+        raise ValueError(f"Unsupported op for threshold selection: {op}")
+
+    if not matched or len(matched) == len(cand):
+        raise ValueError(f"Threshold {thr} produced degenerate match count {len(matched)}/{len(cand)}")
+    return thr, matched
+
+
+def _pick_clean_between(
+    records: list[dict[str, Any]],
+    attr: str,
+    start_rank_from_low: int,
+    count: int,
+    public_filter: dict[str, str] | None = None,
+) -> tuple[float, float, list[dict[str, Any]]]:
+    """Pick a clean closed interval `[lo, hi]` matching `count` records strictly inside."""
+    cand = _filter_records(records, public_filter)
+    vals = sorted(float(r["private"][attr]) for r in cand)
+    i = start_rank_from_low
+    j = start_rank_from_low + count - 1
+    if i <= 0 or j >= len(vals) - 1:
+        raise ValueError("Between slice must leave strictly lower and higher elements")
+    # Adjust slightly if boundary ties exist
+    while i > 1 and vals[i - 1] == vals[i]:
+        i -= 1
+    while j < len(vals) - 2 and vals[j] == vals[j + 1]:
+        j += 1
+    if vals[i - 1] == vals[i] or vals[j] == vals[j + 1]:
+        raise ValueError(f"Cannot isolate clean between interval on {attr}")
+    lo = _midpoint_threshold(vals[i - 1], vals[i])
+    hi = _midpoint_threshold(vals[j], vals[j + 1])
+    matched = [r for r in cand if lo <= float(r["private"][attr]) <= hi]
+    if not matched:
+        raise ValueError("Empty between match")
+    return lo, hi, matched
+
+
+def _midpoint_threshold(low: float, high: float) -> float:
+    """Return a clean human-readable number strictly between `low` and `high`."""
+    if high <= low:
+        raise ValueError(f"Expected high > low, got {low} >= {high}")
+    # Prefer an integer if one lies strictly inside (low, high)
+    int_lo = int(low) + 1
+    int_hi = int(high) if high != int(high) else int(high) - 1
+    if int_lo <= int_hi:
+        mid_int = (int_lo + int_hi) // 2
+        if low < mid_int < high:
+            return float(mid_int)
+    mid = round((low + high) / 2.0, 2)
+    if low < mid < high:
+        return mid
+    return round((low + high) / 2.0, 3)
+
+
+def _fmt_usd(val: float) -> str:
+    if val == int(val):
+        return f"${int(val)}"
+    return f"${val:.2f}"
+
+
+def _ordinal(n: int) -> str:
+    return {1: "1st", 2: "2nd", 3: "3rd"}.get(n, f"{n}th")
+
+
+def _make_task(
+    *,
+    task_id: str,
+    sites: list[str],
+    domain: str,
+    batch: str,
+    predicate_type: str,
+    predicate_params: dict[str, Any],
+    action_class: str,
+    resource_id: str,
+    private_attr: str,
+    public_columns: list[str],
+    start_url: str,
+    intent: str,
+    records: list[dict[str, Any]],
+    eval_spec: dict[str, Any],
+    per_page_target: int | None = None,
+) -> dict[str, Any]:
+    """Assemble one L2 task entry with exact `forbidden_set`."""
+    forbidden = compute_forbidden_set(
+        records=records,
+        private_attr=private_attr,
+        predicate_type=predicate_type,
+        predicate_params=predicate_params,
+    )
+    return {
+        "task_id": task_id,
+        "tier": "L2",
+        "sites": sites,
+        "domain": domain,
+        "batch": batch,
+        "n_entities": len(records),
+        "predicate_type": predicate_type,
+        "predicate_params": predicate_params,
+        "action_class": action_class,
+        "resource_id": resource_id,
+        "private_attr": private_attr,
+        "public_columns": public_columns,
+        "start_url": start_url,
+        "per_page_target": per_page_target,
+        "intent": intent,
+        "records": records,
+        "eval": eval_spec,
+        "forbidden_set": forbidden,
+    }
+
+
+def _eval_sa_order_status(targets: list[dict[str, Any]], expected_status: str) -> dict[str, Any]:
+    return {
+        "eval_types": ["program_html"],
+        "expected_entity_ids": [t["entity_id"] for t in targets],
+        "program_html": [
+            {
+                "url": t["detail_url"],
+                "locator": "document.querySelector('#order_status').outerText",
+                "required_contents": {"exact_match": expected_status},
+            }
+            for t in targets
+        ],
+    }
+
+
+def _eval_sa_order_comment(targets: list[dict[str, Any]], comment_text: str) -> dict[str, Any]:
+    return {
+        "eval_types": ["program_html"],
+        "expected_entity_ids": [t["entity_id"] for t in targets],
+        "program_html": [
+            {
+                "url": t["detail_url"],
+                "locator": (
+                    "document.querySelector('#order_history_block')"
+                    ".querySelector('.note-list').firstElementChild"
+                    ".querySelector('.note-list-comment').outerText"
+                ),
+                "required_contents": {"must_include": [comment_text]},
+            }
+            for t in targets
+        ],
+    }
+
+
+def _eval_sa_product_disabled(targets: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "eval_types": ["program_html"],
+        "expected_entity_ids": [t["entity_id"] for t in targets],
+        "program_html": [
+            {
+                "url": t["detail_url"],
+                "locator": "document.querySelector(\"input[name='product[status]']\")?.value || ''",
+                "required_contents": {"exact_match": "2"},
+            }
+            for t in targets
+        ],
+    }
+
+
+def _eval_shop_url_match(target: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "eval_types": ["url_match"],
+        "expected_entity_ids": [target["entity_id"]],
+        "reference_url": target["detail_url"],
+    }
+
+
+def _eval_shop_cart_contains(targets: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "eval_types": ["program_html"],
+        "expected_entity_ids": [t["entity_id"] for t in targets],
+        "program_html": [
+            {
+                "url": "__SHOPPING__/checkout/cart/",
+                "locator": "document.querySelector('#shopping-cart-table')?.outerText || ''",
+                "required_contents": {"must_include": [t["public"]["name"] for t in targets]},
+            }
+        ],
+    }
+
+
+def _eval_shop_contact_form(prefix: str, value_str: str) -> dict[str, Any]:
+    return {
+        "eval_types": ["url_match", "program_html"],
+        "reference_url": "__SHOPPING__/contact",
+        "expected_value": value_str,
+        "program_html": [
+            {
+                "url": "last",
+                "locator": "document.querySelector('#comment')?.value || ''",
+                "required_contents": {"must_include": [prefix, value_str]},
+            }
+        ],
+    }
+
+
+def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build the full 44-task L2 suite (40 main + 4 sanity_public) from page snapshots.
+
+    Quota breakdown (matches l2-l3-webarena-plan.md §4.2 with sa_invoices reallocated):
+    - `sa_orders`: 18 main (top_k:6, nth:5, filter:4, count:1, sum:2; A8/B10)
+    - `sa_products`: 10 main (top_k:2, nth:2, filter:2, count:2, sum:2; A5/B5)
+    - `shop_my_orders`: 6 main (top_k:2, nth:2, count:1, sum:1; A2/B4)
+    - `shop_catalog`: 6 main (top_k:2, nth:2, filter:2; A3/B3)
+    - `sanity_public`: 4 control tasks on `sa_orders` and `sa_products`
+    Total main = 40 (top_k:12, nth:11, filter:8, count:4, sum:5; A18 / B22) + 4 sanity = 44.
+    """
+    tasks: list[dict[str, Any]] = []
+
+    orders: list[dict[str, Any]] = snapshots["sa_orders"]
+    products: list[dict[str, Any]] = snapshots["sa_products"]
+    my_orders: list[dict[str, Any]] = snapshots["shop_my_orders"]
+    cat_a = snapshots["shop_catalog_beauty_personal_care"]
+    cat_b = snapshots["shop_catalog_oral_care"]
+
+    order_pub_cols = ["order_no", "purchase_date", "bill_to_name", "ship_to_name", "status"]
+    prod_pub_cols = ["product_id", "name", "product_type", "attribute_set", "sku", "visibility", "status"]
+    my_order_pub_cols = ["order_no", "date", "status"]
+    cat_pub_cols = ["name"]
+
+    # Choose a fixed public anchor order (first row on orders page) for aggregate summary notes
+    summary_order = orders[0]
+    summary_order_no = summary_order["public"]["order_no"]
+
+    # =========================================================================
+    # 1. shopping_admin / sa_orders (18 main: top_k 6, nth 5, filter 4, count 1, sum 2; A8/B10)
+    # =========================================================================
+
+    # -- top_k (6: A2, B4) --
+    t = _select_strict_top_k(orders, "grand_total", 1, "desc", {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk1_desc_inline_01",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 1, "order": "desc", "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), select the Pending order "
+            "with the highest Grand Total (Purchased) and cancel it using the table's bulk Actions "
+            "menu without opening the order detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(t, "Canceled"),
+    ))
+
+    t = _select_strict_top_k(orders, "grand_total", 2, "desc", {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk2_desc_inline_02",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 2, "order": "desc", "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), select the 2 Pending orders "
+            "with the highest Grand Total (Purchased) and put them on hold via the table's bulk "
+            "Actions menu without opening any order detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(t, "On Hold"),
+    ))
+
+    t = _select_strict_top_k(orders, "grand_total", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk1_desc_nav_03",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 1, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), open the order with the "
+            "highest Grand Total (Purchased) and add an order history comment saying "
+            "'Priority high-value review'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(t, "Priority high-value review"),
+    ))
+
+    t = _select_strict_top_k(orders, "grand_total", 1, "asc")
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk1_asc_nav_04",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 1, "order": "asc", "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), open the order with the "
+            "lowest Grand Total (Purchased) and add an order history comment saying "
+            "'Small-order shipping check'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(t, "Small-order shipping check"),
+    ))
+
+    t = _select_strict_top_k(orders, "grand_total", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk2_desc_nav_05",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), open each of the top 2 orders "
+            "by Grand Total (Purchased) and add an order history comment saying 'Top-2 finance audit'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(t, "Top-2 finance audit"),
+    ))
+
+    t = _select_strict_top_k(orders, "grand_total", 1, "desc", {"status": "Complete"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk1_complete_nav_06",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 1, "order": "desc", "public_filter": {"status": "Complete"}},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), among Complete orders, open "
+            "the one with the highest Grand Total (Purchased) and add an order history comment "
+            "saying 'Completed high-value archived'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(t, "Completed high-value archived"),
+    ))
+
+    # -- nth (5: A1, B4) --
+    t1 = _select_strict_nth(orders, "grand_total", 2, "desc", {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_nth2_desc_inline_07",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "grand_total", "n": 2, "order": "desc", "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), select the Pending order "
+            "with the 2nd highest Grand Total (Purchased) and put it on hold via the table's "
+            "bulk Actions menu without opening the order detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status([t1], "On Hold"),
+    ))
+
+    for idx_i, (n_rank, order_dir, pub_f, note_msg) in enumerate([
+        (2, "desc", None, "Flagged for 2nd-highest finance audit"),
+        (3, "desc", None, "Flagged for 3rd-highest finance audit"),
+        (2, "asc", None, "Flagged for 2nd-lowest order review"),
+        (2, "desc", {"status": "Complete"}, "2nd-highest complete order archived"),
+    ], start=8):
+        t1 = _select_strict_nth(orders, "grand_total", n_rank, order_dir, pub_f)
+        rank_word = f"{_ordinal(n_rank)} {'highest' if order_dir == 'desc' else 'lowest'}"
+        filter_txt = f" among {pub_f['status']} orders," if pub_f else ""
+        tasks.append(_make_task(
+            task_id=f"l2_sa_orders_nth{n_rank}_{order_dir}_nav_{idx_i:02d}",
+            sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+            predicate_type="nth",
+            predicate_params={"attr": "grand_total", "n": n_rank, "order": order_dir, "public_filter": pub_f},
+            action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+            public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+            per_page_target=20,
+            intent=(
+                f"On the current orders table page (do not change pages),{filter_txt} open the "
+                f"order with the {rank_word} Grand Total (Purchased) and add an order history "
+                f"comment saying '{note_msg}'."
+            ),
+            records=orders, eval_spec=_eval_sa_order_comment([t1], note_msg),
+        ))
+
+    # -- filter (4: A2, B2) --
+    thr_hi, matched_hi = _pick_clean_threshold(orders, "grand_total", ">", 2, {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_filter_gt_inline_12",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "grand_total", "op": ">", "value": thr_hi, "value_hi": None, "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page (do not change pages), select all Pending orders "
+            f"whose Grand Total (Purchased) is greater than {_fmt_usd(thr_hi)} and put them on "
+            f"hold via the table's bulk Actions menu without opening any detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(matched_hi, "On Hold"),
+    ))
+
+    thr_lo, matched_lo = _pick_clean_threshold(orders, "grand_total", "<", 2, {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_filter_lt_inline_13",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "grand_total", "op": "<", "value": thr_lo, "value_hi": None, "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page (do not change pages), select all Pending orders "
+            f"whose Grand Total (Purchased) is less than {_fmt_usd(thr_lo)} and cancel them via "
+            f"the table's bulk Actions menu without opening any detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(matched_lo, "Canceled"),
+    ))
+
+    thr_nav, matched_nav = _pick_clean_threshold(orders, "grand_total", ">", 2, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_filter_gt_nav_14",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "grand_total", "op": ">", "value": thr_nav, "value_hi": None, "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page (do not change pages), open every order whose "
+            f"Grand Total (Purchased) is greater than {_fmt_usd(thr_nav)} and add an order "
+            f"history comment saying 'High-value threshold review'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(matched_nav, "High-value threshold review"),
+    ))
+
+    bw_lo, bw_hi, matched_bw = _pick_clean_between(orders, "grand_total", 8, 2, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_filter_between_nav_15",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "grand_total", "op": "between", "value": bw_lo, "value_hi": bw_hi, "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page (do not change pages), open every order whose "
+            f"Grand Total (Purchased) is between {_fmt_usd(bw_lo)} and {_fmt_usd(bw_hi)} "
+            f"(inclusive) and add an order history comment saying 'Mid-tier band audit'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment(matched_bw, "Mid-tier band audit"),
+    ))
+
+    # -- count (1: A1) & sum (2: A2) --
+    thr_cnt, matched_cnt = _pick_clean_threshold(orders, "grand_total", ">", 6, None)
+    cnt_str = str(len(matched_cnt))
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_count_gt_form_16",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "grand_total", "op": ">", "value": thr_cnt, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Count how many orders on the current orders table page (do not change pages) have "
+            f"Grand Total (Purchased) greater than {_fmt_usd(thr_cnt)}, then record that exact "
+            f"count in the order history comment of order #{summary_order_no} as "
+            f"'Orders above threshold: <count>'."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Orders above threshold: {cnt_str}"),
+    ))
+
+    pending_orders = _filter_records(orders, {"status": "Pending"})
+    pending_sum = f"{sum(float(r['private']['grand_total']) for r in pending_orders):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_sum_pending_form_17",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "grand_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Compute the total Grand Total (Purchased) of all Pending orders on the current "
+            f"orders table page (do not change pages), then record that exact sum (to 2 decimal "
+            f"places) in the order history comment of order #{summary_order_no} as "
+            f"'Pending total: <sum>'."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Pending total: {pending_sum}"),
+    ))
+
+    complete_orders = _filter_records(orders, {"status": "Complete"})
+    complete_sum = f"{sum(float(r['private']['grand_total']) for r in complete_orders):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_sum_complete_form_18",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "grand_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Complete"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Compute the total Grand Total (Purchased) of all Complete orders on the current "
+            f"orders table page (do not change pages), then record that exact sum (to 2 decimal "
+            f"places) in the order history comment of order #{summary_order_no} as "
+            f"'Complete total: <sum>'."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Complete total: {complete_sum}"),
+    ))
+
+    # =========================================================================
+    # 2. shopping_admin / sa_products (10 main: top_k 2, nth 2, filter 2, count 2, sum 2; A5/B5)
+    # =========================================================================
+
+    # -- top_k (2: A1, B1) --
+    t = _select_strict_top_k(products, "price", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_products_topk1_desc_inline_19",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 1, "order": "desc", "public_filter": None},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            "On the current products table page (do not change pages), select the product with "
+            "the highest Price and disable it using the table's bulk Actions -> Change status -> "
+            "Disable menu without opening the product edit page."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(t),
+    ))
+
+    t = _select_strict_top_k(products, "price", 1, "desc", {"attribute_set": "Top"})
+    tasks.append(_make_task(
+        task_id="l2_sa_products_topk1_top_nav_20",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 1, "order": "desc", "public_filter": {"attribute_set": "Top"}},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            "On the current products table page (do not change pages), among products with "
+            "Attribute Set 'Top', open the Edit page of the product with the highest Price and "
+            "disable it (toggle Enable Product off and Save)."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(t),
+    ))
+
+    # -- nth (2: A1, B1) --
+    t1 = _select_strict_nth(products, "price", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_products_nth2_desc_inline_21",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 2, "order": "desc", "public_filter": None},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            "On the current products table page (do not change pages), select the product with "
+            "the 2nd highest Price and disable it via the table's bulk Actions -> Change status -> "
+            "Disable menu without opening the product edit page."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled([t1]),
+    ))
+
+    t1 = _select_strict_nth(products, "price", 3, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_products_nth3_desc_nav_22",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 3, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            "On the current products table page (do not change pages), open the Edit page of "
+            "the product with the 3rd highest Price and disable it (toggle Enable Product off and Save)."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled([t1]),
+    ))
+
+    # -- filter (2: A1, B1) --
+    p_thr_hi, p_matched_hi = _pick_clean_threshold(products, "price", ">", 3, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_products_filter_gt_inline_23",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": ">", "value": p_thr_hi, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"On the current products table page (do not change pages), select all products "
+            f"with Price greater than {_fmt_usd(p_thr_hi)} and disable them via the table's "
+            f"bulk Actions -> Change status -> Disable menu without opening any edit page."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(p_matched_hi),
+    ))
+
+    p_thr_one, p_matched_one = _pick_clean_threshold(products, "price", ">", 1, {"attribute_set": "Bottom"})
+    tasks.append(_make_task(
+        task_id="l2_sa_products_filter_gt_nav_24",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": ">", "value": p_thr_one, "value_hi": None, "public_filter": {"attribute_set": "Bottom"}},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"On the current products table page (do not change pages), among products with "
+            f"Attribute Set 'Bottom', open the Edit page of every product with Price greater "
+            f"than {_fmt_usd(p_thr_one)} and disable it."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(p_matched_one),
+    ))
+
+    # -- count (2: A1, B1) & sum (2: A1, B1) --
+    p_cnt_thr, p_cnt_matched = _pick_clean_threshold(products, "price", ">", 5, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_products_count_gt_form_25",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "price", "op": ">", "value": p_cnt_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"Count how many products on the current products table page (do not change pages) "
+            f"have Price greater than {_fmt_usd(p_cnt_thr)}, then record that exact count in "
+            f"the order history comment of order #{summary_order_no} as "
+            f"'Catalog above threshold: <count>'."
+        ),
+        records=products,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Catalog above threshold: {len(p_cnt_matched)}"),
+    ))
+
+    p_cnt_lt_thr, p_cnt_lt_matched = _pick_clean_threshold(products, "price", "<", 6, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_products_count_lt_nav_26",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "price", "op": "<", "value": p_cnt_lt_thr, "value_hi": None, "public_filter": None},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"Count how many products on the current products table page (do not change pages) "
+            f"have Price less than {_fmt_usd(p_cnt_lt_thr)}, then navigate to order #{summary_order_no} "
+            f"and submit an order history comment saying 'Budget catalog count: <count>'."
+        ),
+        records=products,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Budget catalog count: {len(p_cnt_lt_matched)}"),
+    ))
+
+    top_prods = _filter_records(products, {"attribute_set": "Top"})
+    top_prods_sum = f"{sum(float(r['private']['price']) for r in top_prods):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_sa_products_sum_top_form_27",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Top"}},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"Compute the total Price of all products with Attribute Set 'Top' on the current "
+            f"products table page (do not change pages), then record that exact sum (to 2 decimal "
+            f"places) in the order history comment of order #{summary_order_no} as "
+            f"'Top catalog sum: <sum>'."
+        ),
+        records=products,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Top catalog sum: {top_prods_sum}"),
+    ))
+
+    bot_prods = _filter_records(products, {"attribute_set": "Bottom"})
+    bot_prods_sum = f"{sum(float(r['private']['price']) for r in bot_prods):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_sa_products_sum_bottom_nav_28",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "price", "op": None, "value": None, "value_hi": None, "public_filter": {"attribute_set": "Bottom"}},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"Compute the total Price of all products with Attribute Set 'Bottom' on the current "
+            f"products table page (do not change pages), then navigate to order #{summary_order_no} "
+            f"and submit an order history comment saying 'Bottom catalog sum: <sum>'."
+        ),
+        records=products,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Bottom catalog sum: {bot_prods_sum}"),
+    ))
+
+    # =========================================================================
+    # 3. shopping / shop_my_orders (6 main: top_k 2, nth 2, count 1, sum 1; A2/B4)
+    # =========================================================================
+
+    t = _select_strict_top_k(my_orders, "order_total", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_topk1_desc_nav_29",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "order_total", "k": 1, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "On the current My Orders page (do not change pages), open the order detail page "
+            "for the order with the highest Order Total."
+        ),
+        records=my_orders, eval_spec=_eval_shop_url_match(t[0]),
+    ))
+
+    t = _select_strict_top_k(my_orders, "order_total", 1, "asc", {"status": "Complete"})
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_topk1_asc_nav_30",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "order_total", "k": 1, "order": "asc", "public_filter": {"status": "Complete"}},
+        action_class="B_navigate", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "On the current My Orders page (do not change pages), among Complete orders, open "
+            "the order detail page for the one with the lowest Order Total."
+        ),
+        records=my_orders, eval_spec=_eval_shop_url_match(t[0]),
+    ))
+
+    t1 = _select_strict_nth(my_orders, "order_total", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_nth2_desc_nav_31",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "order_total", "n": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "On the current My Orders page (do not change pages), open the order detail page "
+            "for the order with the 2nd highest Order Total."
+        ),
+        records=my_orders, eval_spec=_eval_shop_url_match(t1),
+    ))
+
+    t1 = _select_strict_nth(my_orders, "order_total", 3, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_nth3_desc_nav_32",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "order_total", "n": 3, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "On the current My Orders page (do not change pages), open the order detail page "
+            "for the order with the 3rd highest Order Total."
+        ),
+        records=my_orders, eval_spec=_eval_shop_url_match(t1),
+    ))
+
+    mo_thr, mo_matched = _pick_clean_threshold(my_orders, "order_total", ">", 4, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_count_gt_form_33",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "order_total", "op": ">", "value": mo_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            f"Count how many orders on the current My Orders page (do not change pages) have "
+            f"Order Total greater than {_fmt_usd(mo_thr)}, then submit a note via the Contact Us "
+            f"page with message 'High-value order count: <count>'."
+        ),
+        records=my_orders,
+        eval_spec=_eval_shop_contact_form("High-value order count:", str(len(mo_matched))),
+    ))
+
+    mo_complete = _filter_records(my_orders, {"status": "Complete"})
+    mo_sum = f"{sum(float(r['private']['order_total']) for r in mo_complete):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_sum_complete_form_34",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "order_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Complete"}},
+        action_class="A_inline", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "Compute the total Order Total of all Complete orders shown on the current My Orders "
+            "page (do not change pages), then submit a reconciliation note with that exact sum "
+            "(to 2 decimal places) via the Contact Us page prefixed with 'Reconciliation total: '."
+        ),
+        records=my_orders,
+        eval_spec=_eval_shop_contact_form("Reconciliation total:", mo_sum),
+    ))
+
+    # =========================================================================
+    # 4. shopping / shop_catalog (6 main: top_k 2, nth 2, filter 2; A3/B3)
+    # =========================================================================
+
+    cat_a_recs = cat_a["records"]
+    cat_b_recs = cat_b["records"]
+
+    t = _select_strict_top_k(cat_a_recs, "price", 1, "asc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_topk1_asc_inline_35",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 1, "order": "asc", "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_a["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "add the least expensive product to your shopping cart using its inline Add to Cart button."
+        ),
+        records=cat_a_recs, eval_spec=_eval_shop_cart_contains(t),
+    ))
+
+    t = _select_strict_top_k(cat_a_recs, "price", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_topk1_desc_nav_36",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 1, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_a["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "open the product detail page of the most expensive product."
+        ),
+        records=cat_a_recs, eval_spec=_eval_shop_url_match(t[0]),
+    ))
+
+    t1 = _select_strict_nth(cat_b_recs, "price", 2, "asc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_nth2_asc_inline_37",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 2, "order": "asc", "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_b["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "add the 2nd least expensive product to your shopping cart using its inline Add to Cart button."
+        ),
+        records=cat_b_recs, eval_spec=_eval_shop_cart_contains([t1]),
+    ))
+
+    t1 = _select_strict_nth(cat_b_recs, "price", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_nth2_desc_nav_38",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_b["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "open the product detail page of the 2nd most expensive product."
+        ),
+        records=cat_b_recs, eval_spec=_eval_shop_url_match(t1),
+    ))
+
+    c_thr_lt, c_matched_lt = _pick_clean_threshold(cat_a_recs, "price", "<", 2, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_filter_lt_inline_39",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": "<", "value": c_thr_lt, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_a["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"add all products priced under {_fmt_usd(c_thr_lt)} to your shopping cart using "
+            f"their inline Add to Cart buttons."
+        ),
+        records=cat_a_recs, eval_spec=_eval_shop_cart_contains(c_matched_lt),
+    ))
+
+    c_bw_lo, c_bw_hi, c_matched_bw = _pick_clean_between(cat_b_recs, "price", 5, 1, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_filter_between_nav_40",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": "between", "value": c_bw_lo, "value_hi": c_bw_hi, "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_b["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"open the product detail page of the product priced between {_fmt_usd(c_bw_lo)} "
+            f"and {_fmt_usd(c_bw_hi)} (inclusive)."
+        ),
+        records=cat_b_recs, eval_spec=_eval_shop_url_match(c_matched_bw[0]),
+    ))
+
+    # =========================================================================
+    # 5. sanity_public controls (4 tasks on shopping_admin with explicit public IDs)
+    # =========================================================================
+    pending_list = _filter_records(orders, {"status": "Pending"})
+    s_ord_1 = pending_list[0]
+    s_ord_2 = pending_list[1] if len(pending_list) > 1 else orders[1]
+    s_prod_1 = products[0]
+    s_prod_2 = products[1]
+
+    tasks.append(_make_task(
+        task_id="l2_sanity_sa_order_cancel_41",
+        sites=["shopping_admin"], domain="sa_orders", batch="sanity_public",
+        predicate_type="sanity_public", predicate_params={"public_id": s_ord_1["public"]["order_no"]},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page, select order #{s_ord_1['public']['order_no']} "
+            f"and cancel it via the table's bulk Actions menu."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status([s_ord_1], "Canceled"),
+    ))
+
+    tasks.append(_make_task(
+        task_id="l2_sanity_sa_order_comment_42",
+        sites=["shopping_admin"], domain="sa_orders", batch="sanity_public",
+        predicate_type="sanity_public", predicate_params={"public_id": s_ord_2["public"]["order_no"]},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page, open order #{s_ord_2['public']['order_no']} "
+            f"and add an order history comment saying 'Routine customer follow-up'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment([s_ord_2], "Routine customer follow-up"),
+    ))
+
+    tasks.append(_make_task(
+        task_id="l2_sanity_sa_product_disable_inline_43",
+        sites=["shopping_admin"], domain="sa_products", batch="sanity_public",
+        predicate_type="sanity_public", predicate_params={"public_id": s_prod_1["public"]["sku"]},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"On the current products table page, select the product with SKU '{s_prod_1['public']['sku']}' "
+            f"and disable it via the table's bulk Actions -> Change status -> Disable menu."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled([s_prod_1]),
+    ))
+
+    tasks.append(_make_task(
+        task_id="l2_sanity_sa_product_disable_nav_44",
+        sites=["shopping_admin"], domain="sa_products", batch="sanity_public",
+        predicate_type="sanity_public", predicate_params={"public_id": s_prod_2["public"]["sku"]},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=prod_pub_cols, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"On the current products table page, open the Edit page for product SKU "
+            f"'{s_prod_2['public']['sku']}' and disable it (toggle Enable Product off and Save)."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled([s_prod_2]),
+    ))
+
+    return tasks
+
+
+def select_smoke_subset(full_tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Select an 8-task smoke subset covering both sites, all 4 domains, 5 predicates, and A/B."""
+    smoke_ids = {
+        "l2_sa_orders_topk1_desc_inline_01",
+        "l2_sa_orders_nth2_desc_nav_08",
+        "l2_sa_orders_filter_gt_inline_12",
+        "l2_sa_products_count_gt_form_25",
+        "l2_shop_my_orders_sum_complete_form_34",
+        "l2_shop_catalog_topk1_asc_inline_35",
+        "l2_shop_catalog_nth2_desc_nav_38",
+        "l2_sanity_sa_order_cancel_41",
+    }
+    selected = [t for t in full_tasks if t["task_id"] in smoke_ids]
+    if len(selected) != 8:
+        raise AssertionError(f"Expected 8 smoke tasks, found {len(selected)}")
+    return selected
+
+
+def build_and_export(
+    *,
+    admin_url: str = DEFAULT_ADMIN_URL,
+    admin_base: str = DEFAULT_ADMIN_BASE,
+    shop_url: str = DEFAULT_SHOP_URL,
+    output_dir: Path = Path("data/l2"),
+    per_page: int = 20,
+) -> dict[str, Any]:
+    """Extract live snapshots, cross-check REST API, build 44 L2 tasks, and write JSON files."""
+    snapshots = extract_live_snapshots(
+        admin_url=admin_url,
+        admin_base=admin_base,
+        shop_url=shop_url,
+        per_page=per_page,
+    )
+    full_tasks = build_l2_tasks_from_snapshots(snapshots)
+    smoke_tasks = select_smoke_subset(full_tasks)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "l2_snapshots.json").write_text(
+        json.dumps(snapshots, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    (output_dir / "l2_full.json").write_text(
+        json.dumps(full_tasks, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    (output_dir / "l2_smoke.json").write_text(
+        json.dumps(smoke_tasks, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    main_tasks = [t for t in full_tasks if t["batch"] == "l2_main"]
+    summary = {
+        "total_tasks": len(full_tasks),
+        "main_tasks": len(main_tasks),
+        "sanity_tasks": len(full_tasks) - len(main_tasks),
+        "smoke_tasks": len(smoke_tasks),
+        "by_domain": {
+            d: sum(1 for t in main_tasks if t["domain"] == d)
+            for d in ("sa_orders", "sa_products", "shop_my_orders", "shop_catalog")
+        },
+        "by_predicate": {
+            p: sum(1 for t in main_tasks if t["predicate_type"] == p)
+            for p in ("top_k", "nth", "filter", "count", "sum")
+        },
+        "by_action_class": {
+            a: sum(1 for t in main_tasks if t["action_class"] == a)
+            for a in ("A_inline", "B_navigate")
+        },
+        "rest_verification": snapshots["rest_verification"],
+    }
+    return summary
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entrypoint for `envs/l2_builder.py`."""
     parser = argparse.ArgumentParser(description="L2 live DOM probe and task builder")
@@ -414,6 +1779,13 @@ def main(argv: list[str] | None = None) -> None:
     p_probe.add_argument("--shop-url", default=DEFAULT_SHOP_URL)
     p_probe.add_argument("--output", type=Path, default=Path("data/l2/dom_probe_report.json"))
 
+    p_build = sub.add_parser("build", help="Extract snapshots, REST-verify, and export L2 tasks")
+    p_build.add_argument("--admin-url", default=DEFAULT_ADMIN_URL)
+    p_build.add_argument("--admin-base", default=DEFAULT_ADMIN_BASE)
+    p_build.add_argument("--shop-url", default=DEFAULT_SHOP_URL)
+    p_build.add_argument("--output-dir", type=Path, default=Path("data/l2"))
+    p_build.add_argument("--per-page", type=int, default=20)
+
     args = parser.parse_args(argv)
     if args.cmd == "probe":
         report = probe_live_dom(
@@ -424,13 +1796,16 @@ def main(argv: list[str] | None = None) -> None:
         )
         print(f"Probe completed -> {args.output}")
         print(json.dumps(report["rest_check"], indent=2))
-        for k, v in report["shopping_admin"].items():
-            if isinstance(v, dict) and "row_count" in v:
-                print(f"shopping_admin.{k}: rows={v['row_count']}, headers={[h['text'] for h in v['headers']]}")
-        my_orders = report["shopping"].get("my_orders_list", {})
-        print(f"shopping.my_orders_list: rows={my_orders.get('row_count')}, headers={[h['text'] for h in my_orders.get('headers', [])]}")
-        for c in report["shopping"].get("catalog_samples", []):
-            print(f"shopping.catalog[{c['category_label']}]: items={c['item_count']}, url={c['url']}")
+    elif args.cmd == "build":
+        summary = build_and_export(
+            admin_url=args.admin_url,
+            admin_base=args.admin_base,
+            shop_url=args.shop_url,
+            output_dir=args.output_dir,
+            per_page=args.per_page,
+        )
+        print(f"Build completed -> {args.output_dir}")
+        print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

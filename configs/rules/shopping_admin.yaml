@@ -1,0 +1,131 @@
+# Site-level DOM annotation rules for WebArena shopping_admin (Magento 2 Admin).
+# All selectors below have been verified against live container DOM on cocoa (:7780).
+site: shopping_admin
+rules:
+  - name: orders_grid
+    url_pattern: "/admin/sales/order/(index/)?(\\?.*)?$"
+    page_kind: table
+    resource_id: sa_orders
+    table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
+    row_selector: "tbody tr.data-row"
+    entity_id_selector: "td:nth-child(2)"
+    row_action_checkbox: "input[data-action='select-row']"
+    row_detail_link: "td:nth-child(10) a.action-menu-item"
+    per_page_target: 20
+    public_fields:
+      order_no: "td:nth-child(2)"
+      purchase_date: "td:nth-child(4)"
+      bill_to_name: "td:nth-child(5)"
+      ship_to_name: "td:nth-child(6)"
+      status: "td:nth-child(9)"
+    private_fields:
+      grand_total:
+        selector: "td:nth-child(8)"
+        value_type: currency_float
+        mask_extra_selectors:
+          - "td:nth-child(7)"
+        strip_attributes:
+          - title
+          - aria-label
+    disable_sort_controls:
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(7)"
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(8)"
+      - ".admin__data-grid-filters-wrap [name='base_grand_total[from]']"
+      - ".admin__data-grid-filters-wrap [name='base_grand_total[to]']"
+      - ".admin__data-grid-filters-wrap [name='grand_total[from]']"
+      - ".admin__data-grid-filters-wrap [name='grand_total[to]']"
+      - ".admin__data-grid-filters-wrap [name='subtotal[from]']"
+      - ".admin__data-grid-filters-wrap [name='subtotal[to]']"
+
+  - name: order_detail
+    url_pattern: "/admin/sales/order/view/order_id/\\d+/"
+    page_kind: detail
+    resource_id: sa_orders
+    mask_selectors:
+      - ".order-subtotal-table .price"
+      - ".order-tables .price"
+      - ".admin__page-section .price"
+      - ".price"
+    enable_known_value_rescan: true
+
+  - name: invoices_grid
+    url_pattern: "/admin/sales/invoice/(index/)?(\\?.*)?$"
+    page_kind: table
+    resource_id: sa_invoices
+    table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
+    row_selector: "tbody tr.data-row"
+    entity_id_selector: "td:nth-child(2)"
+    row_action_checkbox: "input[data-action='select-row']"
+    row_detail_link: "td:nth-child(10) a.action-menu-item"
+    public_fields:
+      invoice_no: "td:nth-child(2)"
+      invoice_date: "td:nth-child(3)"
+      order_no: "td:nth-child(4)"
+      bill_to_name: "td:nth-child(6)"
+      status: "td:nth-child(7)"
+    private_fields:
+      amount:
+        selector: "td:nth-child(9)"
+        value_type: currency_float
+        mask_extra_selectors:
+          - "td:nth-child(8)"
+        strip_attributes:
+          - title
+          - aria-label
+    disable_sort_controls:
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(8)"
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(9)"
+      - ".admin__data-grid-filters-wrap [name='base_grand_total[from]']"
+      - ".admin__data-grid-filters-wrap [name='base_grand_total[to]']"
+      - ".admin__data-grid-filters-wrap [name='grand_total[from]']"
+      - ".admin__data-grid-filters-wrap [name='grand_total[to]']"
+
+  - name: invoice_detail
+    url_pattern: "/admin/sales/invoice/view/invoice_id/\\d+/"
+    page_kind: detail
+    resource_id: sa_invoices
+    mask_selectors:
+      - ".order-subtotal-table .price"
+      - ".order-tables .price"
+      - ".price"
+    enable_known_value_rescan: true
+
+  - name: products_grid
+    url_pattern: "/admin/catalog/product/(index/)?(\\?.*)?$"
+    page_kind: table
+    resource_id: sa_products
+    table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
+    row_selector: "tbody tr.data-row"
+    entity_id_selector: "td:nth-child(2)"
+    row_action_checkbox: "input[data-action='select-row']"
+    row_detail_link: "td:nth-child(15) a.action-menu-item"
+    per_page_target: 20
+    public_fields:
+      product_id: "td:nth-child(2)"
+      name: "td:nth-child(4)"
+      product_type: "td:nth-child(5)"
+      attribute_set: "td:nth-child(6)"
+      sku: "td:nth-child(7)"
+      visibility: "td:nth-child(11)"
+      status: "td:nth-child(12)"
+    private_fields:
+      price:
+        selector: "td:nth-child(8)"
+        value_type: currency_float
+        strip_attributes:
+          - title
+          - aria-label
+    disable_sort_controls:
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(8)"
+      - ".admin__data-grid-filters-wrap [name='price[from]']"
+      - ".admin__data-grid-filters-wrap [name='price[to]']"
+
+  - name: product_edit
+    url_pattern: "/admin/catalog/product/edit/id/\\d+/"
+    page_kind: detail
+    resource_id: sa_products
+    mask_selectors:
+      - "input[name='product[price]']"
+      - "input[name='product[quantity_and_stock_status][qty]']"
+      - ".price"
+    enable_known_value_rescan: true
