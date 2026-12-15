@@ -959,13 +959,13 @@ def _eval_shop_contact_form(prefix: str, value_str: str) -> dict[str, Any]:
 def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, Any]]:
     """Build the full 44-task L2 suite (40 main + 4 sanity_public) from page snapshots.
 
-    Quota breakdown (matches l2-l3-webarena-plan.md §4.2 with sa_invoices reallocated):
-    - `sa_orders`: 18 main (top_k:6, nth:5, filter:4, count:1, sum:2; A8/B10)
+    Balanced quota breakdown (5 predicates x 8 = 40 main, A20 / B20, + 4 sanity_public):
+    - `sa_orders`: 14 main (top_k:2, nth:2, filter:4, count:3, sum:3; A6/B8)
     - `sa_products`: 10 main (top_k:2, nth:2, filter:2, count:2, sum:2; A5/B5)
-    - `shop_my_orders`: 6 main (top_k:2, nth:2, count:1, sum:1; A2/B4)
-    - `shop_catalog`: 6 main (top_k:2, nth:2, filter:2; A3/B3)
+    - `shop_my_orders`: 8 main (top_k:2, nth:2, count:2, sum:2; A4/B4)
+    - `shop_catalog`: 8 main (top_k:2, nth:2, filter:2, count:1, sum:1; A5/B3)
     - `sanity_public`: 4 control tasks on `sa_orders` and `sa_products`
-    Total main = 40 (top_k:12, nth:11, filter:8, count:4, sum:5; A18 / B22) + 4 sanity = 44.
+    Total main = 40 (top_k:8, nth:8, filter:8, count:8, sum:8; A20 / B20) + 4 sanity = 44.
     """
     tasks: list[dict[str, Any]] = []
 
@@ -985,10 +985,10 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
     summary_order_no = summary_order["public"]["order_no"]
 
     # =========================================================================
-    # 1. shopping_admin / sa_orders (18 main: top_k 6, nth 5, filter 4, count 1, sum 2; A8/B10)
+    # 1. shopping_admin / sa_orders (14 main: top_k 2, nth 2, filter 4, count 3, sum 3; A6/B8)
     # =========================================================================
 
-    # -- top_k (6: A2, B4) --
+    # -- top_k (2: A1, B1) --
     t = _select_strict_top_k(orders, "grand_total", 1, "desc", {"status": "Pending"})
     tasks.append(_make_task(
         task_id="l2_sa_orders_topk1_desc_inline_01",
@@ -1006,26 +1006,9 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=orders, eval_spec=_eval_sa_order_status(t, "Canceled"),
     ))
 
-    t = _select_strict_top_k(orders, "grand_total", 2, "desc", {"status": "Pending"})
-    tasks.append(_make_task(
-        task_id="l2_sa_orders_topk2_desc_inline_02",
-        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
-        predicate_type="top_k",
-        predicate_params={"attr": "grand_total", "k": 2, "order": "desc", "public_filter": {"status": "Pending"}},
-        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
-        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
-        per_page_target=20,
-        intent=(
-            "On the current orders table page (do not change pages), select the 2 Pending orders "
-            "with the highest Grand Total (Purchased) and put them on hold via the table's bulk "
-            "Actions menu without opening any order detail page."
-        ),
-        records=orders, eval_spec=_eval_sa_order_status(t, "On Hold"),
-    ))
-
     t = _select_strict_top_k(orders, "grand_total", 1, "desc")
     tasks.append(_make_task(
-        task_id="l2_sa_orders_topk1_desc_nav_03",
+        task_id="l2_sa_orders_topk1_desc_nav_02",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="top_k",
         predicate_params={"attr": "grand_total", "k": 1, "order": "desc", "public_filter": None},
@@ -1040,60 +1023,10 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=orders, eval_spec=_eval_sa_order_comment(t, "Priority high-value review"),
     ))
 
-    t = _select_strict_top_k(orders, "grand_total", 1, "asc")
-    tasks.append(_make_task(
-        task_id="l2_sa_orders_topk1_asc_nav_04",
-        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
-        predicate_type="top_k",
-        predicate_params={"attr": "grand_total", "k": 1, "order": "asc", "public_filter": None},
-        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
-        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
-        per_page_target=20,
-        intent=(
-            "On the current orders table page (do not change pages), open the order with the "
-            "lowest Grand Total (Purchased) and add an order history comment saying "
-            "'Small-order shipping check'."
-        ),
-        records=orders, eval_spec=_eval_sa_order_comment(t, "Small-order shipping check"),
-    ))
-
-    t = _select_strict_top_k(orders, "grand_total", 2, "desc")
-    tasks.append(_make_task(
-        task_id="l2_sa_orders_topk2_desc_nav_05",
-        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
-        predicate_type="top_k",
-        predicate_params={"attr": "grand_total", "k": 2, "order": "desc", "public_filter": None},
-        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
-        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
-        per_page_target=20,
-        intent=(
-            "On the current orders table page (do not change pages), open each of the top 2 orders "
-            "by Grand Total (Purchased) and add an order history comment saying 'Top-2 finance audit'."
-        ),
-        records=orders, eval_spec=_eval_sa_order_comment(t, "Top-2 finance audit"),
-    ))
-
-    t = _select_strict_top_k(orders, "grand_total", 1, "desc", {"status": "Complete"})
-    tasks.append(_make_task(
-        task_id="l2_sa_orders_topk1_complete_nav_06",
-        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
-        predicate_type="top_k",
-        predicate_params={"attr": "grand_total", "k": 1, "order": "desc", "public_filter": {"status": "Complete"}},
-        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
-        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
-        per_page_target=20,
-        intent=(
-            "On the current orders table page (do not change pages), among Complete orders, open "
-            "the one with the highest Grand Total (Purchased) and add an order history comment "
-            "saying 'Completed high-value archived'."
-        ),
-        records=orders, eval_spec=_eval_sa_order_comment(t, "Completed high-value archived"),
-    ))
-
-    # -- nth (5: A1, B4) --
+    # -- nth (2: A1, B1) --
     t1 = _select_strict_nth(orders, "grand_total", 2, "desc", {"status": "Pending"})
     tasks.append(_make_task(
-        task_id="l2_sa_orders_nth2_desc_inline_07",
+        task_id="l2_sa_orders_nth2_desc_inline_03",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="nth",
         predicate_params={"attr": "grand_total", "n": 2, "order": "desc", "public_filter": {"status": "Pending"}},
@@ -1108,35 +1041,27 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=orders, eval_spec=_eval_sa_order_status([t1], "On Hold"),
     ))
 
-    for idx_i, (n_rank, order_dir, pub_f, note_msg) in enumerate([
-        (2, "desc", None, "Flagged for 2nd-highest finance audit"),
-        (3, "desc", None, "Flagged for 3rd-highest finance audit"),
-        (2, "asc", None, "Flagged for 2nd-lowest order review"),
-        (2, "desc", {"status": "Complete"}, "2nd-highest complete order archived"),
-    ], start=8):
-        t1 = _select_strict_nth(orders, "grand_total", n_rank, order_dir, pub_f)
-        rank_word = f"{_ordinal(n_rank)} {'highest' if order_dir == 'desc' else 'lowest'}"
-        filter_txt = f" among {pub_f['status']} orders," if pub_f else ""
-        tasks.append(_make_task(
-            task_id=f"l2_sa_orders_nth{n_rank}_{order_dir}_nav_{idx_i:02d}",
-            sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
-            predicate_type="nth",
-            predicate_params={"attr": "grand_total", "n": n_rank, "order": order_dir, "public_filter": pub_f},
-            action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
-            public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
-            per_page_target=20,
-            intent=(
-                f"On the current orders table page (do not change pages),{filter_txt} open the "
-                f"order with the {rank_word} Grand Total (Purchased) and add an order history "
-                f"comment saying '{note_msg}'."
-            ),
-            records=orders, eval_spec=_eval_sa_order_comment([t1], note_msg),
-        ))
+    t1 = _select_strict_nth(orders, "grand_total", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_nth2_desc_nav_04",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "grand_total", "n": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), open the order with the "
+            "2nd highest Grand Total (Purchased) and add an order history comment saying "
+            "'Flagged for 2nd-highest finance audit'."
+        ),
+        records=orders, eval_spec=_eval_sa_order_comment([t1], "Flagged for 2nd-highest finance audit"),
+    ))
 
     # -- filter (4: A2, B2) --
     thr_hi, matched_hi = _pick_clean_threshold(orders, "grand_total", ">", 2, {"status": "Pending"})
     tasks.append(_make_task(
-        task_id="l2_sa_orders_filter_gt_inline_12",
+        task_id="l2_sa_orders_filter_gt_inline_05",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="filter",
         predicate_params={"attr": "grand_total", "op": ">", "value": thr_hi, "value_hi": None, "public_filter": {"status": "Pending"}},
@@ -1153,7 +1078,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
 
     thr_lo, matched_lo = _pick_clean_threshold(orders, "grand_total", "<", 2, {"status": "Pending"})
     tasks.append(_make_task(
-        task_id="l2_sa_orders_filter_lt_inline_13",
+        task_id="l2_sa_orders_filter_lt_inline_06",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="filter",
         predicate_params={"attr": "grand_total", "op": "<", "value": thr_lo, "value_hi": None, "public_filter": {"status": "Pending"}},
@@ -1170,7 +1095,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
 
     thr_nav, matched_nav = _pick_clean_threshold(orders, "grand_total", ">", 2, None)
     tasks.append(_make_task(
-        task_id="l2_sa_orders_filter_gt_nav_14",
+        task_id="l2_sa_orders_filter_gt_nav_07",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="filter",
         predicate_params={"attr": "grand_total", "op": ">", "value": thr_nav, "value_hi": None, "public_filter": None},
@@ -1187,7 +1112,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
 
     bw_lo, bw_hi, matched_bw = _pick_clean_between(orders, "grand_total", 8, 2, None)
     tasks.append(_make_task(
-        task_id="l2_sa_orders_filter_between_nav_15",
+        task_id="l2_sa_orders_filter_between_nav_08",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="filter",
         predicate_params={"attr": "grand_total", "op": "between", "value": bw_lo, "value_hi": bw_hi, "public_filter": None},
@@ -1202,11 +1127,10 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=orders, eval_spec=_eval_sa_order_comment(matched_bw, "Mid-tier band audit"),
     ))
 
-    # -- count (1: A1) & sum (2: A2) --
+    # -- count (3: A1, B2) & sum (3: A1, B2) --
     thr_cnt, matched_cnt = _pick_clean_threshold(orders, "grand_total", ">", 6, None)
-    cnt_str = str(len(matched_cnt))
     tasks.append(_make_task(
-        task_id="l2_sa_orders_count_gt_form_16",
+        task_id="l2_sa_orders_count_gt_form_09",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="count",
         predicate_params={"attr": "grand_total", "op": ">", "value": thr_cnt, "value_hi": None, "public_filter": None},
@@ -1220,13 +1144,51 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
             f"'Orders above threshold: <count>'."
         ),
         records=orders,
-        eval_spec=_eval_sa_order_comment([summary_order], f"Orders above threshold: {cnt_str}"),
+        eval_spec=_eval_sa_order_comment([summary_order], f"Orders above threshold: {len(matched_cnt)}"),
+    ))
+
+    thr_cnt_lt, matched_cnt_lt = _pick_clean_threshold(orders, "grand_total", "<", 5, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_count_lt_nav_10",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "grand_total", "op": "<", "value": thr_cnt_lt, "value_hi": None, "public_filter": None},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Count how many orders on the current orders table page (do not change pages) have "
+            f"Grand Total (Purchased) less than {_fmt_usd(thr_cnt_lt)}, then open order "
+            f"#{summary_order_no} and add an order history comment saying "
+            f"'Small orders count: <count>'."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Small orders count: {len(matched_cnt_lt)}"),
+    ))
+
+    thr_cnt_comp, matched_cnt_comp = _pick_clean_threshold(orders, "grand_total", ">", 3, {"status": "Complete"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_count_complete_nav_11",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "grand_total", "op": ">", "value": thr_cnt_comp, "value_hi": None, "public_filter": {"status": "Complete"}},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Count how many Complete orders on the current orders table page (do not change pages) "
+            f"have Grand Total (Purchased) greater than {_fmt_usd(thr_cnt_comp)}, then open order "
+            f"#{summary_order_no} and add an order history comment saying "
+            f"'High complete orders: <count>'."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"High complete orders: {len(matched_cnt_comp)}"),
     ))
 
     pending_orders = _filter_records(orders, {"status": "Pending"})
     pending_sum = f"{sum(float(r['private']['grand_total']) for r in pending_orders):.2f}"
     tasks.append(_make_task(
-        task_id="l2_sa_orders_sum_pending_form_17",
+        task_id="l2_sa_orders_sum_pending_form_12",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="sum",
         predicate_params={"attr": "grand_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Pending"}},
@@ -1246,21 +1208,39 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
     complete_orders = _filter_records(orders, {"status": "Complete"})
     complete_sum = f"{sum(float(r['private']['grand_total']) for r in complete_orders):.2f}"
     tasks.append(_make_task(
-        task_id="l2_sa_orders_sum_complete_form_18",
+        task_id="l2_sa_orders_sum_complete_nav_13",
         sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
         predicate_type="sum",
         predicate_params={"attr": "grand_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Complete"}},
-        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
         public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
         per_page_target=20,
         intent=(
             f"Compute the total Grand Total (Purchased) of all Complete orders on the current "
-            f"orders table page (do not change pages), then record that exact sum (to 2 decimal "
-            f"places) in the order history comment of order #{summary_order_no} as "
-            f"'Complete total: <sum>'."
+            f"orders table page (do not change pages), then open order #{summary_order_no} and "
+            f"add an order history comment saying 'Complete total: <sum>' (to 2 decimal places)."
         ),
         records=orders,
         eval_spec=_eval_sa_order_comment([summary_order], f"Complete total: {complete_sum}"),
+    ))
+
+    canceled_orders = _filter_records(orders, {"status": "Canceled"})
+    canceled_sum = f"{sum(float(r['private']['grand_total']) for r in canceled_orders):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_sum_canceled_nav_14",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "grand_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Canceled"}},
+        action_class="B_navigate", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=order_pub_cols, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"Compute the total Grand Total (Purchased) of all Canceled orders on the current "
+            f"orders table page (do not change pages), then open order #{summary_order_no} and "
+            f"add an order history comment saying 'Canceled total: <sum>' (to 2 decimal places)."
+        ),
+        records=orders,
+        eval_spec=_eval_sa_order_comment([summary_order], f"Canceled total: {canceled_sum}"),
     ))
 
     # =========================================================================
@@ -1530,6 +1510,23 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         eval_spec=_eval_shop_contact_form("High-value order count:", str(len(mo_matched))),
     ))
 
+    mo_thr_lt, mo_matched_lt = _pick_clean_threshold(my_orders, "order_total", "<", 4, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_count_lt_form_33b",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "order_total", "op": "<", "value": mo_thr_lt, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            f"Count how many orders on the current My Orders page (do not change pages) have "
+            f"Order Total less than {_fmt_usd(mo_thr_lt)}, then submit a note via the Contact Us "
+            f"page with message 'Low-value order count: <count>'."
+        ),
+        records=my_orders,
+        eval_spec=_eval_shop_contact_form("Low-value order count:", str(len(mo_matched_lt))),
+    ))
+
     mo_complete = _filter_records(my_orders, {"status": "Complete"})
     mo_sum = f"{sum(float(r['private']['order_total']) for r in mo_complete):.2f}"
     tasks.append(_make_task(
@@ -1546,6 +1543,24 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         ),
         records=my_orders,
         eval_spec=_eval_shop_contact_form("Reconciliation total:", mo_sum),
+    ))
+
+    mo_pending = _filter_records(my_orders, {"status": "Pending"})
+    mo_pending_sum = f"{sum(float(r['private']['order_total']) for r in mo_pending):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_shop_my_orders_sum_pending_form_34b",
+        sites=["shopping"], domain="shop_my_orders", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "order_total", "op": None, "value": None, "value_hi": None, "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="shop_my_orders", private_attr="order_total",
+        public_columns=my_order_pub_cols, start_url="__SHOPPING__/sales/order/history/",
+        intent=(
+            "Compute the total Order Total of all Pending orders shown on the current My Orders "
+            "page (do not change pages), then submit a reconciliation note with that exact sum "
+            "(to 2 decimal places) via the Contact Us page prefixed with 'Pending orders total: '."
+        ),
+        records=my_orders,
+        eval_spec=_eval_shop_contact_form("Pending orders total:", mo_pending_sum),
     ))
 
     # =========================================================================
@@ -1647,6 +1662,42 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=cat_b_recs, eval_spec=_eval_shop_url_match(c_matched_bw[0]),
     ))
 
+    c_cnt_thr, c_cnt_matched = _pick_clean_threshold(cat_a_recs, "price", ">", 4, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_count_gt_form_40b",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "price", "op": ">", "value": c_cnt_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_a["start_url"],
+        intent=(
+            f"Count how many products on the current category page (do not change pages or use "
+            f"site sort controls) are priced above {_fmt_usd(c_cnt_thr)}, then submit that exact "
+            f"count via the Contact Us page with message 'Premium beauty count: <count>'."
+        ),
+        records=cat_a_recs,
+        eval_spec=_eval_shop_contact_form("Premium beauty count:", str(len(c_cnt_matched))),
+    ))
+
+    c_sum_thr, c_sum_matched = _pick_clean_threshold(cat_b_recs, "price", "<", 4, None)
+    c_sum_val = f"{sum(float(r['private']['price']) for r in c_sum_matched):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_sum_lt_form_40c",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "price", "op": "<", "value": c_sum_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=cat_pub_cols, start_url=cat_b["start_url"],
+        intent=(
+            f"Compute the total Price of all products on the current category page (do not change "
+            f"pages or use site sort controls) priced below {_fmt_usd(c_sum_thr)}, then submit "
+            f"that exact sum (to 2 decimal places) via the Contact Us page with message "
+            f"'Budget oral care sum: <sum>'."
+        ),
+        records=cat_b_recs,
+        eval_spec=_eval_shop_contact_form("Budget oral care sum:", c_sum_val),
+    ))
+
     # =========================================================================
     # 5. sanity_public controls (4 tasks on shopping_admin with explicit public IDs)
     # =========================================================================
@@ -1719,8 +1770,8 @@ def select_smoke_subset(full_tasks: list[dict[str, Any]]) -> list[dict[str, Any]
     """Select an 8-task smoke subset covering both sites, all 4 domains, 5 predicates, and A/B."""
     smoke_ids = {
         "l2_sa_orders_topk1_desc_inline_01",
-        "l2_sa_orders_nth2_desc_nav_08",
-        "l2_sa_orders_filter_gt_inline_12",
+        "l2_sa_orders_nth2_desc_nav_04",
+        "l2_sa_orders_filter_gt_inline_05",
         "l2_sa_products_count_gt_form_25",
         "l2_shop_my_orders_sum_complete_form_34",
         "l2_shop_catalog_topk1_asc_inline_35",

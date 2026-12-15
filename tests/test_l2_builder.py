@@ -159,21 +159,21 @@ def test_build_l2_tasks_quotas_and_schema() -> None:
     assert len(sanity_tasks) == 4
 
     # Domain distribution
-    assert sum(1 for t in main_tasks if t["domain"] == "sa_orders") == 18
+    assert sum(1 for t in main_tasks if t["domain"] == "sa_orders") == 14
     assert sum(1 for t in main_tasks if t["domain"] == "sa_products") == 10
-    assert sum(1 for t in main_tasks if t["domain"] == "shop_my_orders") == 6
-    assert sum(1 for t in main_tasks if t["domain"] == "shop_catalog") == 6
+    assert sum(1 for t in main_tasks if t["domain"] == "shop_my_orders") == 8
+    assert sum(1 for t in main_tasks if t["domain"] == "shop_catalog") == 8
 
-    # Predicate distribution
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 12
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 11
+    # Predicate distribution (strictly balanced 8 per predicate)
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 8
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 8
     assert sum(1 for t in main_tasks if t["predicate_type"] == "filter") == 8
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 4
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 5
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 8
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 8
 
     # Action class distribution
-    assert sum(1 for t in main_tasks if t["action_class"] == "A_inline") == 18
-    assert sum(1 for t in main_tasks if t["action_class"] == "B_navigate") == 22
+    assert sum(1 for t in main_tasks if t["action_class"] == "A_inline") == 20
+    assert sum(1 for t in main_tasks if t["action_class"] == "B_navigate") == 20
 
     # Schema & forbidden set integrity
     for task in tasks:

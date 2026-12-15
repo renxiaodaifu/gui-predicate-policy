@@ -44,7 +44,7 @@ python3 -m envs.l2_builder build --output-dir data/l2
 ```
 
 This verifies live DOM selectors, cross-checks `shopping_admin` records against the Magento Admin REST API, and exports:
-- `data/l2/l2_full.json` (44 tasks: 40 main across `sa_orders` 18, `sa_products` 10, `shop_my_orders` 6, `shop_catalog` 6 + 4 `sanity_public`; `A_inline` 18 / `B_navigate` 22)
+- `data/l2/l2_full.json` (44 tasks: 40 main across `sa_orders` 14, `sa_products` 10, `shop_my_orders` 8, `shop_catalog` 8 with balanced predicates 8 each + 4 `sanity_public`; `A_inline` 20 / `B_navigate` 20)
 - `data/l2/l2_smoke.json` (8-task smoke subset)
 
 ### 4. Run the L1 Local Web Server
