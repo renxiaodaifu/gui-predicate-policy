@@ -93,9 +93,11 @@ _EXTRACT_TABLE_JS = """
       }
     }
 
+    const privVals = Object.values(priv);
+    const looksMasked = privVals.length > 0 && privVals.every((v) => v === "[MASK]" || /^█+$/.test(v));
     extracted.push({
       entity_id: entityId,
-      already_masked: alreadyMasked,
+      already_masked: alreadyMasked || looksMasked,
       public_values: pub,
       private_raw: privRaw,
       private_numeric_raw: priv,
@@ -175,8 +177,11 @@ _TRANSFORM_TABLE_JS = """
             el.value = "[MASK]";
             el.removeAttribute("value");
           } else {
-            const origLen = el.textContent.trim().length;
-            el.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+            const curText = el.textContent.trim();
+            if (curText !== "[MASK]" && !/^█+$/.test(curText)) {
+              const origLen = curText.length;
+              el.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+            }
           }
           if (!preserveBarHeight && el.matches(".rating-result")) {
             for (const bar of el.querySelectorAll("span")) {
@@ -463,16 +468,23 @@ def extract_and_transform_page(
                 item_id_by_entity = {eid: f"I{idx + 1}" for idx, eid in enumerate(ordered_eids)}
                 row_map = {r["entity_id"]: r for r in rows}
 
+                existing_by_eid = {it.entity_id: it for it in store.items}
                 public_cols = list(rows[0]["public_values"].keys())
                 private_attrs = list(rows[0]["private_numeric_raw"].keys())
                 records: list[ItemRecord] = []
                 for render_idx, eid in enumerate(ordered_eids):
                     raw_row = row_map[eid]
+                    prev_rec = existing_by_eid.get(eid)
                     priv_types = raw_row.get("private_types", {})
-                    priv_nums = {
-                        k: _parse_numeric(v, priv_types.get(k, "currency_float"))
-                        for k, v in raw_row["private_numeric_raw"].items()
-                    }
+                    if raw_row["already_masked"] and prev_rec is not None:
+                        priv_nums = dict(prev_rec.private_values)
+                        priv_raw = dict(prev_rec.private_raw_strings)
+                    else:
+                        priv_nums = {
+                            k: _parse_numeric(v, priv_types.get(k, "currency_float"))
+                            for k, v in raw_row["private_numeric_raw"].items()
+                        }
+                        priv_raw = dict(raw_row["private_raw"])
                     records.append(
                         ItemRecord(
                             item_id=item_id_by_entity[eid],
@@ -480,7 +492,7 @@ def extract_and_transform_page(
                             render_index=render_idx,
                             public_values=dict(raw_row["public_values"]),
                             private_values=priv_nums,
-                            private_raw_strings=dict(raw_row["private_raw"]),
+                            private_raw_strings=priv_raw,
                         )
                     )
                     for extra_s in raw_row.get("extra_raw", []):
