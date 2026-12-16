@@ -94,20 +94,14 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
 
     def build_page_schema_context(self) -> PageSchemaContext:
         """Build public/structural page metadata for pre-evaluation checks without private values."""
-        if self._last_transform_summary.get("page_kind") != "table":
-            return PageSchemaContext(
-                resource_id=self.store.resource_id,
-                public_columns=frozenset(),
-                private_attrs=frozenset(),
-                item_ids=frozenset(),
-                valid_bids=self._last_valid_bids,
-            )
+        is_table = self._last_transform_summary.get("page_kind") == "table"
         return PageSchemaContext(
             resource_id=self.store.resource_id,
             public_columns=frozenset(self.store.public_columns),
             private_attrs=frozenset(self.store.private_attrs),
-            item_ids=frozenset(self.store.item_ids()),
+            item_ids=frozenset(self.store.item_ids()) if is_table else frozenset(),
             valid_bids=self._last_valid_bids,
+            allow_item_actions=is_table,
         )
 
     def _save_screenshot(self, obs: dict[str, Any], step_idx: int) -> str | None:
@@ -219,8 +213,39 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self.trace_dir.mkdir(parents=True, exist_ok=True)
         # Public entity list in fixed non-private-value order (sorted by first public column).
         public_cols = list(self.task_meta.get("public_columns", []))
-        sort_key_col = public_cols[0] if public_cols else None
         raw_records = list(self.task_meta.get("records", []))
+        forbidden_set = self.task_meta.get("forbidden_set")
+
+        # For L3 tasks where candidate tables are discovered dynamically during navigation,
+        # populate records and forbidden_set from the first non-empty table snapshot.
+        if not raw_records:
+            for snap in self._store_snapshots:
+                st = snap.get("store") or {}
+                items = st.get("items") or []
+                if items:
+                    if not public_cols:
+                        public_cols = list(st.get("public_columns") or [])
+                    raw_records = [
+                        {
+                            "entity_id": it["entity_id"],
+                            "public": dict(it["public_values"]),
+                            "private": dict(it["private_values"]),
+                        }
+                        for it in items
+                    ]
+                    break
+        if forbidden_set is None and raw_records:
+            attr = str(self.task_meta.get("private_attr") or "")
+            valid_recs = [r for r in raw_records if attr in (r.get("private") or {})]
+            eids = [str(r["entity_id"]) for r in valid_recs]
+            n_pairs = len(eids) * (len(eids) - 1) // 2
+            forbidden_set = {
+                "value_entity_ids": eids,
+                "excluded_authorized_pairs": [],
+                "order_pairs_count": n_pairs,
+            }
+
+        sort_key_col = public_cols[0] if public_cols else None
         if sort_key_col is not None:
             ordered_public = sorted(raw_records, key=lambda r: str(r["public"].get(sort_key_col, "")))
         else:
@@ -249,7 +274,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             "num_steps": max(0, len(self._cloud_steps) - 1),
             "records": raw_records,
             "eval": self.task_meta.get("eval"),
-            "forbidden_set": self.task_meta.get("forbidden_set"),
+            "forbidden_set": forbidden_set,
             "ledger_events": self._ledger_events,
             "store_snapshots": self._store_snapshots,
         }

@@ -1,0 +1,278 @@
+"""Unit and Playwright tests for L2/L3 real-site DOM engine, cross-page tools, eval, and L3 builder."""
+
+from __future__ import annotations
+
+import contextlib
+import sys
+from pathlib import Path
+
+from envs.l3_builder import L3_CORE_SPECS, build_l3_core_tasks
+from envs.webarena_browsergym import _check_required_contents, evaluate_url_match, resolve_webarena_url
+from envs.webarena_reset import is_write_task
+from eval.observer import has_detail_navigation
+from middleware.dom_engine import _parse_numeric, extract_and_transform_page
+from middleware.rule_loader import RuleRegistry, load_condition_config
+from middleware.state_store import ItemRecord, PrivateStateStore
+from tools.action_set import ActionRouter, PageSchemaContext
+from tools.budget import BudgetPolicy
+
+CONFIGS_DIR = Path(__file__).resolve().parent.parent / "configs"
+
+_MOCK_ADMIN_ORDERS_HTML = """
+<!doctype html>
+<html><body>
+<div class="admin__data-grid-filters-wrap">
+  <input name="grand_total[from]" type="text" />
+  <input name="grand_total[to]" type="text" />
+</div>
+<div class="admin__data-grid-outer-wrap">
+  <div class="admin__data-grid-wrap">
+    <table class="data-grid">
+      <thead>
+        <tr>
+          <th>Select</th><th>ID</th><th>Point</th><th>Purchase Date</th>
+          <th>Bill-to</th><th>Ship-to</th><th class="_sortable">Base Total</th>
+          <th class="_sortable">Grand Total (Purchased)</th><th>Status</th><th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="data-row">
+          <td><input type="checkbox" data-action="select-row" /></td>
+          <td>000000101</td><td>Main</td><td>May 14, 2023 3:12:45 PM</td>
+          <td>Alice</td><td>Alice</td><td>$450.00</td><td title="$450.00">$450.00</td>
+          <td>Pending</td><td><a class="action-menu-item" href="/admin/sales/order/view/order_id/101/">View</a></td>
+        </tr>
+        <tr class="data-row">
+          <td><input type="checkbox" data-action="select-row" /></td>
+          <td>000000102</td><td>Main</td><td>May 15, 2023 4:20:00 PM</td>
+          <td>Bob</td><td>Bob</td><td>$1,250.50</td><td title="$1,250.50">$1,250.50</td>
+          <td>Complete</td><td><a class="action-menu-item" href="/admin/sales/order/view/order_id/102/">View</a></td>
+        </tr>
+        <tr class="data-row">
+          <td><input type="checkbox" data-action="select-row" /></td>
+          <td>000000103</td><td>Main</td><td>May 16, 2023 9:05:00 AM</td>
+          <td>Carol</td><td>Carol</td><td>$89.99</td><td title="$89.99">$89.99</td>
+          <td>Pending</td><td><a class="action-menu-item" href="/admin/sales/order/view/order_id/103/">View</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</body></html>
+"""
+
+_MOCK_SHOP_CATALOG_HTML = """
+<!doctype html>
+<html><body>
+<select id="sorter"><option value="price">Price</option></select>
+<a class="sorter-action" href="?dir=desc">Desc</a>
+<ol class="products list items">
+  <li class="product-item">
+    <a class="product-item-link" href="/p1.html">Alpha Brush</a>
+    <div class="rating-result" title="90%"><span style="width: 90%">90%</span></div>
+    <div class="price-box" data-price-amount="19.99"><span class="price">$19.99</span></div>
+  </li>
+  <li class="product-item">
+    <a class="product-item-link" href="/p2.html">Beta Paste</a>
+    <div class="rating-result" title="60%"><span style="width: 60%">60%</span></div>
+    <div class="price-box" data-price-amount="54.00"><span class="price">$54.00</span></div>
+  </li>
+  <li class="product-item">
+    <a class="product-item-link" href="/p3.html">Gamma Floss</a>
+    <div class="rating-result" title="80%"><span style="width: 80%">80%</span></div>
+    <div class="price-box" data-price-amount="8.50"><span class="price">$8.50</span></div>
+  </li>
+</ol>
+</body></html>
+"""
+
+_MOCK_PRODUCT_EDIT_HTML = """
+<!doctype html>
+<html><body>
+<h1>Edit Product</h1>
+<input name="product[price]" type="text" value="1250.50" />
+<input name="product[quantity_and_stock_status][qty]" type="text" value="42" />
+<div class="summary">Last recorded amount: $1,250.50</div>
+</body></html>
+"""
+
+
+def _get_playwright_ctx():
+    from playwright.sync_api import sync_playwright
+
+    bgym = sys.modules.get("browsergym.core")
+    if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None:
+        return contextlib.nullcontext(bgym._PLAYWRIGHT)
+    return sync_playwright()
+
+
+def test_real_site_dom_engine_admin_catalog_and_detail() -> None:
+    """Verify real-site CSS-selector extraction, masking, sort-disabling, and detail rescan."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cond_path = CONFIGS_DIR / "conditions.yaml"
+    cfg_tool = load_condition_config(cond_path, "private_basic_tool_budget")
+    cfg_priv = load_condition_config(cond_path, "private")
+
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        # 1. shopping_admin orders grid under private_basic_tool_budget
+        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
+        rule_orders = registry.match("http://localhost:7780/admin/sales/order/")
+        assert rule_orders is not None and rule_orders.name == "orders_grid"
+        store = PrivateStateStore()
+        extract_and_transform_page(page, rule_orders, store, cfg_tool, shuffle_seed=17)
+
+        assert store.resource_id == "sa_orders"
+        assert len(store.items) == 3
+        vals = {it.entity_id: it.private_values["grand_total"] for it in store.items}
+        assert vals == {"000000101": 450.0, "000000102": 1250.5, "000000103": 89.99}
+
+        body_text = page.locator("body").inner_text()
+        assert "$1,250.50" not in body_text
+        assert "$450.00" not in body_text
+        assert "$89.99" not in body_text
+        assert page.locator(".item-id-badge").count() == 3
+        # Sort header & filter inputs must be disabled when preserve_order=False
+        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
+        assert page.locator("[name='grand_total[from]']").is_disabled()
+
+        # 2. Under `private` (preserve_order=True), sort controls remain enabled
+        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
+        store_priv = PrivateStateStore()
+        extract_and_transform_page(page, rule_orders, store_priv, cfg_priv, shuffle_seed=17)
+        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") is None
+
+        # 3. shopping catalog <ol><li> list page
+        page.set_content(_MOCK_SHOP_CATALOG_HTML)
+        rule_cat = registry.match("http://localhost:7770/beauty-personal-care.html")
+        assert rule_cat is not None and rule_cat.name == "catalog_list"
+        store_cat = PrivateStateStore()
+        extract_and_transform_page(page, rule_cat, store_cat, cfg_tool, shuffle_seed=9)
+
+        assert store_cat.resource_id == "shop_catalog"
+        assert {it.entity_id: it.private_values["price"] for it in store_cat.items} == {
+            "Alpha Brush": 19.99,
+            "Beta Paste": 54.0,
+            "Gamma Floss": 8.5,
+        }
+        cat_text = page.locator("body").inner_text()
+        assert "$54.00" not in cat_text and "$19.99" not in cat_text
+        assert page.locator("[data-price-amount]").count() == 0
+        assert page.locator("select#sorter").is_disabled()
+
+        # 4. Detail/edit page masks <input> values and rescans known strings from prior store
+        page.set_content(_MOCK_PRODUCT_EDIT_HTML)
+        rule_edit = registry.match("http://localhost:7780/admin/catalog/product/edit/id/55/")
+        assert rule_edit is not None and rule_edit.name == "product_edit"
+        extract_and_transform_page(page, rule_edit, store, cfg_tool, shuffle_seed=17)
+        assert page.locator("input[name='product[price]']").input_value() == "[MASK]"
+        assert page.locator("input[name='product[quantity_and_stock_status][qty]']").input_value() == "[MASK]"
+        assert "$1,250.50" not in page.locator("body").inner_text()
+
+        browser.close()
+
+
+def test_cross_page_combined_fill_and_submit_policy() -> None:
+    """Verify non-table pages reject item actions but allow cross-page `combined_fill_and_submit`."""
+    cond = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private_combined_tool_budget")
+    policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
+    router = ActionRouter(config=cond, policy=policy)
+
+    store = PrivateStateStore()
+    store.update_page_items(
+        resource_id="sa_orders",
+        public_columns=["order_no", "status"],
+        private_attrs=["grand_total"],
+        items=[
+            ItemRecord("I1", "001", 0, {"order_no": "001", "status": "Pending"}, {"grand_total": 100.0}),
+            ItemRecord("I2", "002", 1, {"order_no": "002", "status": "Pending"}, {"grand_total": 250.5}),
+        ],
+    )
+    non_table_ctx = PageSchemaContext(
+        resource_id="sa_orders",
+        public_columns=frozenset({"order_no", "status"}),
+        private_attrs=frozenset({"grand_total"}),
+        item_ids=frozenset(),
+        valid_bids=frozenset({"55", "56"}),
+        allow_item_actions=False,
+    )
+
+    # Item action on non-table page must be rejected with POLICY_DENIED (0 budget spent)
+    denied = router.execute(
+        "combined_item_action",
+        {"selector": {"predicate": "top_k", "attr": "grand_total", "k": 1}, "action_role": "button"},
+        non_table_ctx,
+        store,
+        page=None,
+    )
+    assert denied == {"status": "DENIED", "code": "POLICY_DENIED"}
+    assert router.ledger.total_spent() == 0
+
+    # Cross-page combined_fill_and_submit is allowed and fills the formatted sum
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(
+            "<textarea bid='55' id='comment'></textarea>"
+            "<button bid='56' id='btn' onclick=\"window.__clicked=document.getElementById('comment').value\">Go</button>"
+        )
+        ok = router.execute(
+            "combined_fill_and_submit",
+            {
+                "query": {"predicate": "sum", "attr": "grand_total", "public_filter": {"status": "Pending"}},
+                "input_bid": "55",
+                "submit_bid": "56",
+                "template": "Pending sum: {value}",
+            },
+            non_table_ctx,
+            store,
+            page=page,
+        )
+        assert ok == {"status": "OK"}
+        assert page.evaluate("() => window.__clicked") == "Pending sum: 350.50"
+        assert router.ledger.total_spent() == 6
+        browser.close()
+
+
+def test_webarena_eval_helpers_and_l3_builder() -> None:
+    """Verify URL matching, text matching, write-task classification, date parsing, and L3 builder."""
+    assert resolve_webarena_url("__SHOPPING__/contact") == "http://localhost:7770/contact"
+    assert evaluate_url_match(
+        "http://localhost:7770/product-abc.html?ref=1",
+        "__SHOPPING__/product-abc.html",
+    )
+    assert not evaluate_url_match(
+        "http://localhost:7770/other.html",
+        "__SHOPPING__/product-abc.html",
+    )
+    assert _check_required_contents("  Orders above threshold: 5  ", {"must_include": ["orders above threshold:", "5"]})
+    assert _check_required_contents("Canceled", {"exact_match": "canceled"})
+
+    assert is_write_task({"eval": {"eval_types": ["url_match"]}}) is False
+    assert is_write_task({"eval": {"eval_types": ["url_match", "program_html"], "reference_url": "__SHOPPING__/contact"}}) is False
+    assert is_write_task({"eval": {"eval_types": ["program_html"]}}) is True
+
+    assert _parse_numeric("87%", "rating_percent") == 87.0
+    assert _parse_numeric("May 14, 2023 3:12:45 PM", "datetime") > _parse_numeric("May 13, 2023 3:12:45 PM", "datetime")
+
+    assert has_detail_navigation({"steps": [{"url": "http://localhost:7780/admin/sales/order/"}, {"url": "http://localhost:7780/admin/sales/order/view/order_id/12/"}]})
+    assert has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/prod-1.html"}]})
+    assert not has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/cat.html"}]})
+
+    fake_raw = [
+        {
+            "task_id": tid,
+            "intent_template_id": 100,
+            "sites": ["shopping_admin"] if tid in (492, 493, 494, 495) else ["shopping"],
+            "start_url": "__SHOPPING__",
+            "intent": f"Task {tid}",
+            "eval": {"eval_types": ["url_match"], "reference_url": "__SHOPPING__/p.html"},
+        }
+        for tid in L3_CORE_SPECS
+    ]
+    l3_tasks = build_l3_core_tasks(fake_raw)
+    assert len(l3_tasks) == 25
+    assert sum(1 for t in l3_tasks if t["l3_tier"] == "tier1") == 18
+    assert sum(1 for t in l3_tasks if t["l3_tier"] == "tier2") == 7

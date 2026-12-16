@@ -379,6 +379,7 @@ class PageSchemaContext:
     private_attrs: frozenset[str]
     item_ids: frozenset[str]
     valid_bids: frozenset[str]
+    allow_item_actions: bool = True
 
 
 def _is_int(val: Any) -> bool:
@@ -553,6 +554,8 @@ def _validate_policy(
         return False
     if tool_name in _COMBINED_TOOL_NAMES and not config.enable_combined_tool:
         return False
+    if tool_name != "combined_fill_and_submit" and not page_ctx.allow_item_actions:
+        return False
 
     if tool_name in _BASIC_TOOL_NAMES:
         params = arguments
@@ -665,24 +668,27 @@ class ActionRouter:
                         else item_locator.get_by_role(action_role)
                     )
                     if action_role == "checkbox":
-                        ctrl.check()
+                        if ctrl.count() > 0:
+                            ctrl.first.check(force=True)
+                        else:
+                            item_locator.locator("input[type='checkbox']").first.check(force=True)
                     else:
-                        ctrl.click()
+                        ctrl.first.click()
                 followup_bid = arguments.get("followup_click_bid")
                 if followup_bid is not None:
-                    page.locator(f'[bid="{followup_bid}"]').click()
+                    page.locator(f'[bid="{followup_bid}"]').first.click()
                 page.wait_for_load_state("domcontentloaded")
-                page.wait_for_timeout(150)
+                page.wait_for_timeout(300)
             return {"status": "OK"}
 
         if tool_name == "combined_fill_and_submit":
             template = arguments.get("template", "{value}")
             formatted = str(int(raw_result)) if predicate == "count" else f"{float(raw_result):.2f}"
             rendered = template.replace("{value}", formatted)
-            page.locator(f'[bid="{arguments["input_bid"]}"]').fill(rendered)
-            page.locator(f'[bid="{arguments["submit_bid"]}"]').click()
+            page.locator(f'[bid="{arguments["input_bid"]}"]').first.fill(rendered)
+            page.locator(f'[bid="{arguments["submit_bid"]}"]').first.click()
             page.wait_for_load_state("domcontentloaded")
-            page.wait_for_timeout(150)
+            page.wait_for_timeout(300)
             return {"status": "OK"}
 
         raise ValueError(f"Unsupported tool: {tool_name!r}")

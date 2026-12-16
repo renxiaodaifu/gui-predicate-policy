@@ -60,3 +60,12 @@ rules:
       - "a.sorter-action"
       - ".filter-options-item"
     enable_known_value_rescan: true
+
+  - name: checkout_cart
+    url_pattern: "(?<!/admin)/checkout/cart/"
+    page_kind: detail
+    resource_id: shop_catalog
+    mask_selectors:
+      - ".price"
+      - "[data-price-amount]"
+    enable_known_value_rescan: true

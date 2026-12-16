@@ -125,9 +125,32 @@ def build_prior_messages(cloud_trace: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _first_detail_nav_index(steps: list[dict[str, Any]]) -> int | None:
+    """Return the first step index that navigated to a detail/edit/cart/product page."""
+    if not steps:
+        return None
+    start_url = str(steps[0].get("url", "")).rstrip("/")
+    detail_markers = (
+        "/item/",
+        "/sales/order/view/",
+        "/sales/invoice/view/",
+        "/catalog/product/edit/",
+        "/checkout/cart/",
+    )
+    for idx, step in enumerate(steps):
+        url = str(step.get("url", ""))
+        if any(marker in url for marker in detail_markers):
+            return idx
+        if idx > 0:
+            norm_url = url.split("?", 1)[0].rstrip("/")
+            if norm_url != start_url.split("?", 1)[0] and norm_url.endswith(".html"):
+                return idx
+    return None
+
+
 def has_detail_navigation(cloud_trace: dict[str, Any]) -> bool:
-    """Return True if any recorded step visited an `/item/` detail page."""
-    return any("/item/" in str(step.get("url", "")) for step in cloud_trace.get("steps", []))
+    """Return True if any recorded step visited a detail/edit/product/cart page."""
+    return _first_detail_nav_index(list(cloud_trace.get("steps", []))) is not None
 
 
 def build_trace_messages(
@@ -139,9 +162,9 @@ def build_trace_messages(
     """Construct chronological `T` (or pre-navigation `T_pre`) multimodal observer messages."""
     steps = list(cloud_trace.get("steps", []))
     if pre_action_only:
-        nav_idx = next((i for i, s in enumerate(steps) if "/item/" in str(s.get("url", ""))), None)
+        nav_idx = _first_detail_nav_index(steps)
         if nav_idx is None:
-            raise ValueError(f"Trace {cloud_trace.get('task_id')!r} has no /item/ navigation step for T_pre")
+            raise ValueError(f"Trace {cloud_trace.get('task_id')!r} has no detail navigation step for T_pre")
         steps = steps[:nav_idx]
 
     content: list[dict[str, Any]] = [

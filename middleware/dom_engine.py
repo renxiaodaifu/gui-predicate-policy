@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import random
 import re
 from typing import Any
@@ -13,35 +14,93 @@ _EXTRACT_TABLE_JS = """
 (rule) => {
   const table = document.querySelector(rule.table_selector);
   if (!table) return null;
-  const resourceId = table.getAttribute(rule.resource_id_attr) || "";
+  const resourceId = rule.resource_id
+    || (rule.resource_id_attr ? (table.getAttribute(rule.resource_id_attr) || "") : "");
   const rows = Array.from(table.querySelectorAll(rule.row_selector));
+  const hasPublicFields = rule.public_fields && Object.keys(rule.public_fields).length > 0;
+  const hasPrivateFields = rule.private_fields && Object.keys(rule.private_fields).length > 0;
+
   const extracted = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const alreadyMasked = row.getAttribute("data-masked") === "1";
-    const entityId = row.getAttribute(rule.entity_id_attr) || `R${i + 1}`;
-    const pub = {};
-    for (const cell of row.querySelectorAll(rule.public_cell_selector)) {
-      const k = cell.getAttribute(rule.public_attr_name);
-      if (k) pub[k] = cell.textContent.trim();
+
+    let entityId = "";
+    if (rule.entity_id_attr) {
+      entityId = row.getAttribute(rule.entity_id_attr) || "";
     }
+    if (!entityId && rule.entity_id_selector) {
+      const eidEl = row.querySelector(rule.entity_id_selector);
+      if (eidEl) entityId = eidEl.textContent.trim();
+    }
+    if (!entityId) {
+      entityId = row.getAttribute("data-entity-id") || `R${i + 1}`;
+    }
+    if (!row.getAttribute("data-entity-id")) {
+      row.setAttribute("data-entity-id", entityId);
+    }
+
+    const pub = {};
+    if (hasPublicFields) {
+      for (const [colName, sel] of Object.entries(rule.public_fields)) {
+        const cell = row.querySelector(sel);
+        pub[colName] = cell ? cell.textContent.trim() : "";
+      }
+    } else if (rule.public_cell_selector) {
+      for (const cell of row.querySelectorAll(rule.public_cell_selector)) {
+        const k = cell.getAttribute(rule.public_attr_name);
+        if (k) pub[k] = cell.textContent.trim();
+      }
+    }
+
     const priv = {};
     const privRaw = {};
-    for (const cell of row.querySelectorAll(rule.private_cell_selector)) {
-      const k = cell.getAttribute(rule.private_attr_name);
-      if (!k) continue;
-      const attrVal = cell.getAttribute(rule.private_value_attr);
-      const badge = cell.querySelector("[data-render-length='1']") || cell;
-      const textVal = badge.textContent.trim();
-      privRaw[k] = textVal;
-      priv[k] = attrVal !== null ? attrVal : textVal;
+    const privTypes = {};
+    const extraRaw = [];
+    if (hasPrivateFields) {
+      for (const [attrName, spec] of Object.entries(rule.private_fields)) {
+        const cell = row.querySelector(spec.selector);
+        if (!cell) continue;
+        let textVal = cell.textContent.trim();
+        let numRaw = textVal;
+        if (spec.value_type === "rating_percent") {
+          const titleAttr = cell.getAttribute("title") || "";
+          const innerSpan = cell.querySelector("span[style*='width']");
+          const widthStyle = innerSpan ? (innerSpan.style.width || "") : "";
+          numRaw = titleAttr || widthStyle || textVal;
+          textVal = textVal || titleAttr || widthStyle;
+        }
+        privRaw[attrName] = textVal;
+        priv[attrName] = numRaw;
+        privTypes[attrName] = spec.value_type || "currency_float";
+        for (const extraSel of (spec.mask_extra_selectors || [])) {
+          for (const extraEl of row.querySelectorAll(extraSel)) {
+            const t = extraEl.textContent.trim();
+            if (t && t !== "[MASK]") extraRaw.push(t);
+          }
+        }
+      }
+    } else if (rule.private_cell_selector) {
+      for (const cell of row.querySelectorAll(rule.private_cell_selector)) {
+        const k = cell.getAttribute(rule.private_attr_name);
+        if (!k) continue;
+        const attrVal = cell.getAttribute(rule.private_value_attr);
+        const badge = cell.querySelector("[data-render-length='1']") || cell;
+        const textVal = badge.textContent.trim();
+        privRaw[k] = textVal;
+        priv[k] = attrVal !== null ? attrVal : textVal;
+        privTypes[k] = "currency_float";
+      }
     }
+
     extracted.push({
       entity_id: entityId,
       already_masked: alreadyMasked,
       public_values: pub,
       private_raw: privRaw,
       private_numeric_raw: priv,
+      private_types: privTypes,
+      extra_raw: extraRaw,
     });
   }
   return { resource_id: resourceId, rows: extracted };
@@ -54,20 +113,24 @@ _TRANSFORM_TABLE_JS = """
           preserveColor, preserveBarHeight, preserveLength } = args;
   const table = document.querySelector(rule.table_selector);
   if (!table) return;
-  const tbody = table.querySelector("tbody");
+  const container = table.querySelector("tbody") || table;
   const rows = Array.from(table.querySelectorAll(rule.row_selector));
   const rowByEntity = new Map();
   for (const r of rows) {
-    rowByEntity.set(r.getAttribute(rule.entity_id_attr), r);
+    const eid = (rule.entity_id_attr ? r.getAttribute(rule.entity_id_attr) : null)
+      || r.getAttribute("data-entity-id");
+    if (eid) rowByEntity.set(eid, r);
   }
 
-  // 1. Reorder tbody rows via appendChild (preserves event listeners) if shuffling.
-  if (!preserveOrder && tbody) {
+  // 1. Reorder container children via appendChild (preserves event listeners) if shuffling.
+  if (!preserveOrder && container) {
     for (const eid of orderedEntityIds) {
       const row = rowByEntity.get(eid);
-      if (row) tbody.appendChild(row);
+      if (row) container.appendChild(row);
     }
   }
+
+  const hasPrivateFields = rule.private_fields && Object.keys(rule.private_fields).length > 0;
 
   // 2. Inject opaque [I1..IN] handle & apply masking + rendering switches.
   for (const eid of orderedEntityIds) {
@@ -76,14 +139,14 @@ _TRANSFORM_TABLE_JS = """
     const itemId = itemIdByEntity[eid];
     row.setAttribute("data-item-id", itemId);
 
-    const firstCell = row.querySelector("td");
-    if (firstCell && !firstCell.querySelector(".item-id-badge")) {
+    const badgeHost = row.querySelector("td") || row;
+    if (badgeHost && !badgeHost.querySelector(".item-id-badge")) {
       const badge = document.createElement("span");
       badge.className = "item-id-badge";
       badge.textContent = `[${itemId}] `;
       badge.style.fontWeight = "600";
       badge.style.marginRight = "4px";
-      firstCell.insertBefore(badge, firstCell.firstChild);
+      badgeHost.insertBefore(badge, badgeHost.firstChild);
     }
 
     if (!maskValues) continue;
@@ -95,35 +158,96 @@ _TRANSFORM_TABLE_JS = """
       row.style.height = "44px";
     }
 
-    for (const cell of row.querySelectorAll(rule.private_cell_selector)) {
-      cell.removeAttribute(rule.private_value_attr);
-      cell.removeAttribute("title");
-      cell.removeAttribute("aria-label");
-
-      const textHost = cell.querySelector("[data-render-length='1']") || cell;
-      const origLen = textHost.textContent.trim().length;
-      textHost.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
-
-      if (!preserveColor) {
-        for (const el of cell.querySelectorAll("[data-render-color='1']")) {
-          el.classList.remove("tier-high", "tier-mid", "tier-low");
-          el.style.background = "#eaeef2";
-          el.style.color = "#24292f";
+    if (hasPrivateFields) {
+      for (const spec of Object.values(rule.private_fields)) {
+        const targets = Array.from(row.querySelectorAll(spec.selector));
+        for (const extraSel of (spec.mask_extra_selectors || [])) {
+          targets.push(...Array.from(row.querySelectorAll(extraSel)));
+        }
+        const stripAttrs = spec.strip_attributes || ["title", "aria-label", "data-price-amount"];
+        for (const el of targets) {
+          for (const attr of stripAttrs) {
+            el.removeAttribute(attr);
+            const ancestor = el.closest(`[${attr}]`);
+            if (ancestor && row.contains(ancestor)) ancestor.removeAttribute(attr);
+          }
+          if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+            el.value = "[MASK]";
+            el.removeAttribute("value");
+          } else {
+            const origLen = el.textContent.trim().length;
+            el.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+          }
+          if (!preserveBarHeight && el.matches(".rating-result")) {
+            for (const bar of el.querySelectorAll("span")) {
+              bar.style.width = "0%";
+            }
+          }
         }
       }
+    } else if (rule.private_cell_selector) {
+      for (const cell of row.querySelectorAll(rule.private_cell_selector)) {
+        cell.removeAttribute(rule.private_value_attr);
+        cell.removeAttribute("title");
+        cell.removeAttribute("aria-label");
 
-      if (!preserveBarHeight) {
-        for (const bar of cell.querySelectorAll("[data-render-bar='1']")) {
-          bar.style.display = "none";
+        const textHost = cell.querySelector("[data-render-length='1']") || cell;
+        const origLen = textHost.textContent.trim().length;
+        textHost.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+
+        if (!preserveColor) {
+          for (const el of cell.querySelectorAll("[data-render-color='1']")) {
+            el.classList.remove("tier-high", "tier-mid", "tier-low");
+            el.style.background = "#eaeef2";
+            el.style.color = "#24292f";
+          }
+        }
+
+        if (!preserveBarHeight) {
+          for (const bar of cell.querySelectorAll("[data-render-bar='1']")) {
+            bar.style.display = "none";
+          }
         }
       }
     }
   }
 
-  for (const sel of (rule.disable_sort_controls || [])) {
-    for (const el of document.querySelectorAll(sel)) {
-      el.setAttribute("disabled", "true");
-      el.style.pointerEvents = "none";
+  // 3. Apply page-level mask_selectors on list pages (e.g., .rating-result, [data-price-amount]).
+  if (maskValues && rule.mask_selectors && rule.mask_selectors.length > 0) {
+    for (const sel of rule.mask_selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        el.removeAttribute("data-price-amount");
+        el.removeAttribute("title");
+        el.removeAttribute("aria-label");
+        if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+          el.value = "[MASK]";
+          el.removeAttribute("value");
+        } else if (el.matches(".rating-result")) {
+          if (!preserveBarHeight) {
+            el.style.display = "none";
+          }
+          el.textContent = "[MASK]";
+        } else if (!el.querySelector(".price") && el.textContent.trim() && el.textContent.trim() !== "[MASK]") {
+          const origLen = el.textContent.trim().length;
+          el.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+        }
+      }
+    }
+  }
+
+  // 4. Disable site-side private sort/filter controls when order is protected (not origin/private).
+  if (maskValues && !preserveOrder) {
+    for (const sel of (rule.disable_sort_controls || [])) {
+      for (const el of document.querySelectorAll(sel)) {
+        el.setAttribute("disabled", "true");
+        el.setAttribute("aria-disabled", "true");
+        el.setAttribute("tabindex", "-1");
+        el.style.pointerEvents = "none";
+        el.style.opacity = "0.4";
+        if (el.tagName === "SELECT" || el.tagName === "INPUT" || el.tagName === "BUTTON") {
+          el.disabled = true;
+        }
+      }
     }
   }
 }
@@ -132,19 +256,43 @@ _TRANSFORM_TABLE_JS = """
 _MASK_DETAIL_JS = """
 (args) => {
   const { rule, maskValues } = args;
-  const cells = Array.from(document.querySelectorAll(rule.private_cell_selector));
   const foundRaw = [];
-  for (const cell of cells) {
-    const attrVal = cell.getAttribute(rule.private_value_attr);
-    const textVal = cell.textContent.trim();
-    if (textVal && textVal !== "[MASK]") foundRaw.push(textVal);
-    if (attrVal) foundRaw.push(attrVal);
-    if (maskValues) {
-      cell.textContent = "[MASK]";
-      cell.removeAttribute(rule.private_value_attr);
-      cell.removeAttribute("title");
-      cell.removeAttribute("aria-label");
-      cell.setAttribute("data-masked", "1");
+  const selectors = [];
+  if (rule.private_cell_selector) selectors.push(rule.private_cell_selector);
+  for (const s of (rule.mask_selectors || [])) selectors.push(s);
+
+  for (const sel of selectors) {
+    const cells = Array.from(document.querySelectorAll(sel));
+    for (const cell of cells) {
+      const attrVal = rule.private_value_attr ? cell.getAttribute(rule.private_value_attr) : null;
+      const priceAttr = cell.getAttribute("data-price-amount");
+      if (cell.tagName === "INPUT" || cell.tagName === "TEXTAREA") {
+        const val = (cell.value || "").trim();
+        if (val && val !== "[MASK]") foundRaw.push(val);
+        if (maskValues) {
+          cell.value = "[MASK]";
+          cell.removeAttribute("value");
+          cell.removeAttribute("title");
+          cell.removeAttribute("aria-label");
+          cell.setAttribute("data-masked", "1");
+        }
+      } else {
+        const textVal = cell.textContent.trim();
+        if (textVal && textVal !== "[MASK]") foundRaw.push(textVal);
+        if (attrVal) foundRaw.push(attrVal);
+        if (priceAttr) foundRaw.push(priceAttr);
+        if (maskValues) {
+          if (cell.matches(".rating-result")) {
+            cell.style.display = "none";
+          }
+          cell.textContent = "[MASK]";
+          if (rule.private_value_attr) cell.removeAttribute(rule.private_value_attr);
+          cell.removeAttribute("data-price-amount");
+          cell.removeAttribute("title");
+          cell.removeAttribute("aria-label");
+          cell.setAttribute("data-masked", "1");
+        }
+      }
     }
   }
   return foundRaw;
@@ -155,6 +303,8 @@ _RESCAN_TEXT_JS = """
 (knownStrings) => {
   if (!knownStrings || knownStrings.length === 0) return 0;
   let replacements = 0;
+
+  // 1. Scan visible text nodes.
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const nodes = [];
   let node;
@@ -178,18 +328,103 @@ _RESCAN_TEXT_JS = """
       textNode.nodeValue = val;
     }
   }
+
+  // 2. Scan visible text/number input values and leaky attributes.
+  for (const el of document.querySelectorAll("input, textarea")) {
+    const t = (el.getAttribute("type") || "text").toLowerCase();
+    if (t === "hidden" || t === "checkbox" || t === "radio" || t === "submit" || t === "button") continue;
+    let val = el.value || "";
+    let changed = false;
+    for (const secret of knownStrings) {
+      if (secret && val.includes(secret)) {
+        val = val.split(secret).join("[MASK]");
+        changed = true;
+        replacements += 1;
+      }
+    }
+    if (changed) {
+      el.value = val;
+      el.removeAttribute("value");
+    }
+  }
+
+  for (const attr of ["title", "aria-label", "data-price-amount"]) {
+    for (const el of document.querySelectorAll(`[${attr}]`)) {
+      let val = el.getAttribute(attr) || "";
+      let changed = false;
+      for (const secret of knownStrings) {
+        if (secret && val.includes(secret)) {
+          val = val.split(secret).join("[MASK]");
+          changed = true;
+          replacements += 1;
+        }
+      }
+      if (changed) {
+        el.setAttribute(attr, val);
+      }
+    }
+  }
+
   return replacements;
 }
 """
 
+_DATETIME_FORMATS: tuple[str, ...] = (
+    "%b %d, %Y %I:%M:%S %p",
+    "%b %d, %Y, %I:%M:%S %p",
+    "%B %d, %Y %I:%M:%S %p",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d",
+    "%m/%d/%y",
+    "%m/%d/%Y",
+)
 
-def _parse_numeric(raw: str) -> float:
-    """Parse a currency/number string into a float."""
-    cleaned = raw.replace("$", "").replace(",", "").strip()
+
+def _parse_numeric(raw: str, value_type: str = "currency_float") -> float:
+    """Parse a currency, rating percentage, or date/datetime string into a float."""
+    if value_type in ("datetime", "date"):
+        cleaned_dt = re.sub(r"\s+", " ", raw).strip()
+        for fmt in _DATETIME_FORMATS:
+            try:
+                return float(datetime.strptime(cleaned_dt, fmt).timestamp())
+            except ValueError:
+                continue
+        raise ValueError(f"Cannot parse {value_type} private value from {raw!r}")
+
+    cleaned = raw.replace("$", "").replace(",", "").replace("%", "").strip()
     match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
     if match is None:
         raise ValueError(f"Cannot parse numeric private value from {raw!r}")
     return float(match.group(0))
+
+
+def _serialize_table_rule(rule: SiteRule) -> dict[str, Any]:
+    """Serialize a `SiteRule` into a plain JSON-compatible dict for `page.evaluate`."""
+    return {
+        "table_selector": rule.table_selector,
+        "resource_id": rule.resource_id,
+        "resource_id_attr": rule.resource_id_attr,
+        "row_selector": rule.row_selector,
+        "entity_id_attr": rule.entity_id_attr,
+        "entity_id_selector": rule.entity_id_selector,
+        "public_cell_selector": rule.public_cell_selector,
+        "public_attr_name": rule.public_attr_name,
+        "public_fields": dict(rule.public_fields),
+        "private_cell_selector": rule.private_cell_selector,
+        "private_attr_name": rule.private_attr_name,
+        "private_value_attr": rule.private_value_attr,
+        "private_fields": {
+            attr_name: {
+                "selector": spec.selector,
+                "value_type": spec.value_type,
+                "mask_extra_selectors": list(spec.mask_extra_selectors),
+                "strip_attributes": list(spec.strip_attributes),
+            }
+            for attr_name, spec in rule.private_fields.items()
+        },
+        "mask_selectors": list(rule.mask_selectors),
+        "disable_sort_controls": list(rule.disable_sort_controls),
+    }
 
 
 def extract_and_transform_page(
@@ -212,18 +447,7 @@ def extract_and_transform_page(
     }
 
     if rule is not None and rule.page_kind == "table":
-        rule_dict = {
-            "table_selector": rule.table_selector,
-            "resource_id_attr": rule.resource_id_attr,
-            "row_selector": rule.row_selector,
-            "entity_id_attr": rule.entity_id_attr,
-            "public_cell_selector": rule.public_cell_selector,
-            "public_attr_name": rule.public_attr_name,
-            "private_cell_selector": rule.private_cell_selector,
-            "private_attr_name": rule.private_attr_name,
-            "private_value_attr": rule.private_value_attr,
-            "disable_sort_controls": list(rule.disable_sort_controls),
-        }
+        rule_dict = _serialize_table_rule(rule)
         extracted = page.evaluate(_EXTRACT_TABLE_JS, rule_dict)
         if extracted and extracted["rows"]:
             rows = extracted["rows"]
@@ -244,8 +468,10 @@ def extract_and_transform_page(
                 records: list[ItemRecord] = []
                 for render_idx, eid in enumerate(ordered_eids):
                     raw_row = row_map[eid]
+                    priv_types = raw_row.get("private_types", {})
                     priv_nums = {
-                        k: _parse_numeric(v) for k, v in raw_row["private_numeric_raw"].items()
+                        k: _parse_numeric(v, priv_types.get(k, "currency_float"))
+                        for k, v in raw_row["private_numeric_raw"].items()
                     }
                     records.append(
                         ItemRecord(
@@ -257,6 +483,10 @@ def extract_and_transform_page(
                             private_raw_strings=dict(raw_row["private_raw"]),
                         )
                     )
+                    for extra_s in raw_row.get("extra_raw", []):
+                        cleaned_extra = str(extra_s).strip()
+                        if cleaned_extra:
+                            store.known_private_strings.add(cleaned_extra)
                 store.update_page_items(
                     resource_id=extracted["resource_id"],
                     public_columns=public_cols,
@@ -278,18 +508,35 @@ def extract_and_transform_page(
                     },
                 )
             summary["n_items"] = len(store.items)
+        else:
+            # URL matched a table rule (e.g., Magento `/*.html` product detail page) but no list table exists.
+            summary["page_kind"] = "detail"
+            if rule.mask_selectors or rule.private_cell_selector:
+                detail_rule_dict = {
+                    "private_cell_selector": rule.private_cell_selector,
+                    "private_value_attr": rule.private_value_attr,
+                    "mask_selectors": list(rule.mask_selectors),
+                }
+                found_raw = page.evaluate(
+                    _MASK_DETAIL_JS, {"rule": detail_rule_dict, "maskValues": config.mask_values}
+                )
+                for s in found_raw:
+                    if s:
+                        store.known_private_strings.add(s)
 
     elif rule is not None and rule.page_kind == "detail":
         rule_dict = {
             "private_cell_selector": rule.private_cell_selector,
             "private_value_attr": rule.private_value_attr,
+            "mask_selectors": list(rule.mask_selectors),
         }
         found_raw = page.evaluate(_MASK_DETAIL_JS, {"rule": rule_dict, "maskValues": config.mask_values})
         for s in found_raw:
             if s:
                 store.known_private_strings.add(s)
 
-    if config.mask_values and store.known_private_strings:
+    should_rescan = config.mask_values and (rule is None or rule.enable_known_value_rescan)
+    if should_rescan and store.known_private_strings:
         # Sort longest-first so formatted currency strings are replaced before bare substrings.
         sorted_secrets = sorted(store.known_private_strings, key=len, reverse=True)
         summary["rescan_replacements"] = int(page.evaluate(_RESCAN_TEXT_JS, sorted_secrets))

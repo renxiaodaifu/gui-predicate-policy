@@ -49,6 +49,8 @@ class PrivateStateStore:
                     self.known_private_strings.add(cleaned)
             for num_val in item.private_values.values():
                 self.known_private_strings.add(f"{num_val:.2f}")
+                self.known_private_strings.add(f"${num_val:.2f}")
+                self.known_private_strings.add(f"{num_val:,.2f}")
                 self.known_private_strings.add(f"${num_val:,.2f}")
 
     def get_by_item_id(self, item_id: str) -> ItemRecord | None:
