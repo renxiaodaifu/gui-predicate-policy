@@ -104,7 +104,9 @@ def _eval_locator_on_page(page: Any, locator: str) -> str:
                 or ""
             )
         raise NotImplementedError(f"Unsupported WebArena func locator: {loc!r}")
-    res = page.evaluate(f"() => {{ const v = ({loc}); return v == null ? '' : String(v); }}")
+    res = page.evaluate(
+        f"() => {{ try {{ const v = ({loc}); return v == null ? '' : String(v); }} catch (e) {{ return ''; }} }}"
+    )
     return str(res or "")
 
 
@@ -115,6 +117,7 @@ def evaluate_webarena_task(
     *,
     shop_url: str = DEFAULT_SHOP_URL,
     admin_url: str = DEFAULT_ADMIN_URL,
+    submitted_comments: list[str] | None = None,
 ) -> tuple[float, dict[str, Any]]:
     """Run full WebArena `eval` (`url_match`, `program_html`, `string_match`) for `task`.
 
@@ -168,6 +171,12 @@ def evaluate_webarena_task(
 
                 actual_val = _eval_locator_on_page(target_page, locator)
                 ok = _check_required_contents(actual_val, req)
+                if not ok and raw_url == "last" and "#comment" in locator and submitted_comments:
+                    for comment_body in reversed(submitted_comments):
+                        if _check_required_contents(comment_body, req):
+                            actual_val = comment_body
+                            ok = True
+                            break
                 details["checks"].append({
                     "type": "program_html",
                     "url": raw_url,
@@ -220,9 +229,21 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
         self.slow_mo = 0
         self.timeout = 15000
         self._extra_pages: list[Any] = []
+        self._submitted_comments: list[str] = []
+
+    def _on_request(self, request: Any) -> None:
+        """Record submitted Magento Contact Us POST `comment` fields before redirect clears `#comment`."""
+        if request.method == "POST" and "/contact/index/post" in str(request.url):
+            post_data = request.post_data or ""
+            parsed = urllib.parse.parse_qs(post_data)
+            for val in parsed.get("comment", []):
+                if val:
+                    self._submitted_comments.append(val)
 
     def setup(self, page: Any) -> tuple[str, dict[str, Any]]:
         """Authenticate required sites, navigate to `start_url`, and normalize grid pagination/sort."""
+        self._submitted_comments = []
+        page.on("request", self._on_request)
         sites = list(self.task.get("sites") or [])
         if "shopping_admin" in sites:
             login_shopping_admin(page, admin_url=self.admin_url)
@@ -287,6 +308,7 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
                 chat_messages,
                 shop_url=self.shop_url,
                 admin_url=self.admin_url,
+                submitted_comments=self._submitted_comments,
             )
             msg = "Task completed." if score > 0 else "Task did not satisfy eval criteria."
             return score, True, msg, details
@@ -305,6 +327,7 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
             chat_messages,
             shop_url=self.shop_url,
             admin_url=self.admin_url,
+            submitted_comments=self._submitted_comments,
         )
 
     def teardown(self) -> None:
