@@ -241,7 +241,7 @@ def run_single_task(
             task_kwargs={"task": task, "shop_url": shop_url, "admin_url": admin_url},
             headless=True,
             action_mapping=action_set.to_python_code,
-            pre_observation_delay=0.3,
+            pre_observation_delay=0.6,
         )
     else:
         raw_env = BrowserEnv(

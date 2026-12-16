@@ -79,14 +79,24 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
     def _hooked_get_obs(self) -> dict[str, Any]:
         """Run DOM extraction/masking on the live Playwright page before BrowserGym captures obs."""
         page = self.env.unwrapped.page
-        rule = self.rule_registry.match(page.url)
-        self._last_transform_summary = extract_and_transform_page(
-            page=page,
-            rule=rule,
-            store=self.store,
-            config=self.config,
-            shuffle_seed=self.shuffle_seed,
-        )
+        for attempt in range(2):
+            page.wait_for_load_state("domcontentloaded", timeout=30000)
+            rule = self.rule_registry.match(page.url)
+            try:
+                self._last_transform_summary = extract_and_transform_page(
+                    page=page,
+                    rule=rule,
+                    store=self.store,
+                    config=self.config,
+                    shuffle_seed=self.shuffle_seed,
+                )
+                break
+            except Exception as exc:
+                if attempt == 0 and "Execution context was destroyed" in str(exc):
+                    page.wait_for_load_state("load", timeout=30000)
+                    page.wait_for_timeout(300)
+                    continue
+                raise
         obs = self._orig_get_obs()
         extra_props = obs.get("extra_element_properties") or {}
         self._last_valid_bids = frozenset(str(bid) for bid in extra_props.keys())
