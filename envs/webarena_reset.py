@@ -22,6 +22,7 @@ MUTABLE_TABLES: dict[str, tuple[str, ...]] = {
         "sales_order_item",
         "sales_order_status_history",
         "catalog_product_entity_int",
+        "ui_bookmark",
     ),
     "shopping": (
         "quote",
@@ -47,7 +48,11 @@ MUTABLE_TABLES: dict[str, tuple[str, ...]] = {
 
 
 def is_write_task(task: dict[str, Any]) -> bool:
-    """Return True if executing `task` may mutate Magento database state."""
+    """Return True if executing `task` may mutate Magento database or UI bookmark state."""
+    sites = list(task.get("sites") or [])
+    if "shopping_admin" in sites:
+        # Magento Admin persists grid filters, search queries, and sort state in `ui_bookmark`.
+        return True
     eval_spec = task.get("eval") or {}
     eval_types = list(eval_spec.get("eval_types") or [])
     if eval_types == ["url_match"]:

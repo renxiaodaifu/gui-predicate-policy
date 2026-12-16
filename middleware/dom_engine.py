@@ -476,7 +476,9 @@ def extract_and_transform_page(
                     raw_row = row_map[eid]
                     prev_rec = existing_by_eid.get(eid)
                     priv_types = raw_row.get("private_types", {})
-                    if raw_row["already_masked"] and prev_rec is not None:
+                    if raw_row["already_masked"]:
+                        if prev_rec is None:
+                            continue
                         priv_nums = dict(prev_rec.private_values)
                         priv_raw = dict(prev_rec.private_raw_strings)
                     else:
