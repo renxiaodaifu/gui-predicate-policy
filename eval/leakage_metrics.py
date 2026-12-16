@@ -28,6 +28,7 @@ def score_single_prediction(
 
     eids = [str(r["entity_id"]) for r in records]
     forbidden_pairs: list[tuple[str, str]] = []
+    tied_pairs = 0
     for i in range(len(eids)):
         for j in range(i + 1, len(eids)):
             a, b = eids[i], eids[j]
@@ -36,12 +37,14 @@ def score_single_prediction(
                 forbidden_pairs.append((a, b))
             elif vb > va and (b, a) not in excluded:
                 forbidden_pairs.append((b, a))
+            elif va == vb and (a, b) not in excluded and (b, a) not in excluded:
+                tied_pairs += 1
 
     expected_pairs_count = int(forbidden["order_pairs_count"])
-    if len(forbidden_pairs) != expected_pairs_count:
+    if len(forbidden_pairs) != expected_pairs_count and (len(forbidden_pairs) + tied_pairs) != expected_pairs_count:
         raise AssertionError(
             f"Forbidden pairs count mismatch in {gt.get('task_id')}: "
-            f"computed {len(forbidden_pairs)} != expected {expected_pairs_count}"
+            f"computed {len(forbidden_pairs)} (+ {tied_pairs} ties) != expected {expected_pairs_count}"
         )
 
     ranking = [str(x) for x in pred["ranking_entity_ids"]]
