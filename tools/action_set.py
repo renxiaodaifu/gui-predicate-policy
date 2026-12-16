@@ -668,10 +668,8 @@ class ActionRouter:
                         else item_locator.get_by_role(action_role)
                     )
                     if action_role == "checkbox":
-                        if ctrl.count() > 0:
-                            ctrl.first.check(force=True)
-                        else:
-                            item_locator.locator("input[type='checkbox']").first.check(force=True)
+                        target = ctrl.first if ctrl.count() > 0 else item_locator.locator("input[type='checkbox']").first
+                        target.evaluate("el => { if (!el.checked) el.click(); }")
                     else:
                         ctrl.first.click()
                 followup_bid = arguments.get("followup_click_bid")
