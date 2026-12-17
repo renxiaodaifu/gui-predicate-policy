@@ -267,13 +267,16 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
 
         domain = str(self.task.get("domain", ""))
         per_page = self.task.get("per_page_target")
-        if domain in ("sa_orders", "sa_products", "sa_invoices") or (
-            "shopping_admin" in sites and ("/sales/order/" in start_urls[0] or "/catalog/product/" in start_urls[0])
-        ):
+        is_admin_grid_url = (
+            "/sales/order/" in start_urls[0]
+            or "/catalog/product/" in start_urls[0]
+            or "/sales/invoice/" in start_urls[0]
+        )
+        if is_admin_grid_url:
             wait_admin_grid(page)
             if per_page is not None:
                 ensure_admin_per_page(page, per_page=int(per_page))
-            if domain == "sa_products" or "/catalog/product/" in start_urls[0]:
+            if "/catalog/product/" in start_urls[0]:
                 ensure_admin_sort_by_public_id(page)
         else:
             page.wait_for_load_state("networkidle", timeout=60000)
