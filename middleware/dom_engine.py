@@ -482,6 +482,8 @@ def extract_and_transform_page(
                         priv_nums = dict(prev_rec.private_values)
                         priv_raw = dict(prev_rec.private_raw_strings)
                     else:
+                        if any(not str(v).strip() for v in raw_row["private_numeric_raw"].values()):
+                            continue
                         priv_nums = {
                             k: _parse_numeric(v, priv_types.get(k, "currency_float"))
                             for k, v in raw_row["private_numeric_raw"].items()

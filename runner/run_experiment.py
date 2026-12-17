@@ -454,9 +454,16 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
 
 def _run_site_lane(indexed_jobs: list[tuple[int, dict[str, Any]]], worker_fn: Any) -> list[tuple[int, dict[str, Any]]]:
     """Execute all jobs assigned to one site container sequentially to avoid DB write races."""
+    import traceback
+
     out: list[tuple[int, dict[str, Any]]] = []
     for idx, job in indexed_jobs:
-        res = worker_fn(job)
+        try:
+            res = worker_fn(job)
+        except Exception:
+            print(f"[LANE ERROR] [{job['cond_name']}] {job['task']['task_id']}", flush=True)
+            traceback.print_exc()
+            raise
         print(
             f"[{res['condition']}] {res['task_id']} -> passed={res['passed']} "
             f"steps={res['steps']} ({res['elapsed_s']}s)",
