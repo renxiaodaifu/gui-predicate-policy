@@ -197,6 +197,10 @@ def test_cross_page_combined_fill_and_submit_policy() -> None:
         item_ids=frozenset(),
         valid_bids=frozenset({"55", "56"}),
         allow_item_actions=False,
+        public_records=(
+            {"order_no": "001", "status": "Pending"},
+            {"order_no": "002", "status": "Pending"},
+        ),
     )
 
     # Item action on non-table page must be rejected with POLICY_DENIED (0 budget spent)

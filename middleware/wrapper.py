@@ -128,6 +128,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             item_ids=frozenset(self.store.item_ids()) if is_table else frozenset(),
             valid_bids=self._last_valid_bids,
             allow_item_actions=is_table,
+            public_records=tuple(dict(it.public_values) for it in self.store.items),
         )
 
     def _save_screenshot(self, obs: dict[str, Any], step_idx: int) -> str | None:

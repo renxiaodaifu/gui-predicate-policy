@@ -15,7 +15,7 @@ from typing import Any
 from middleware.rule_loader import ExperimentConfig
 from middleware.state_store import PrivateStateStore
 from tools.budget import BudgetLedger, BudgetPolicy, check_and_charge
-from tools.predicates import VALID_OPS, VALID_ORDERS, evaluate_predicate
+from tools.predicates import VALID_OPS, VALID_ORDERS, count_public_candidates, evaluate_predicate
 
 TOOL_ACTION_PREFIX = "__TOOL_CALL__:"
 
@@ -380,6 +380,7 @@ class PageSchemaContext:
     item_ids: frozenset[str]
     valid_bids: frozenset[str]
     allow_item_actions: bool = True
+    public_records: tuple[dict[str, str], ...] = ()
 
 
 def _is_int(val: Any) -> bool:
@@ -548,8 +549,9 @@ def _validate_policy(
     arguments: dict[str, Any],
     page_ctx: PageSchemaContext,
     config: ExperimentConfig,
+    min_sum_group_size: int = 2,
 ) -> bool:
-    """Stage 2: policy tier, private attribute, and public-column whitelist checks (data-independent)."""
+    """Stage 2: policy tier, private attribute, public-column whitelist, and sum group-size checks."""
     if tool_name in _BASIC_TOOL_NAMES and not config.enable_basic_tool:
         return False
     if tool_name in _COMBINED_TOOL_NAMES and not config.enable_combined_tool:
@@ -558,10 +560,13 @@ def _validate_policy(
         return False
 
     if tool_name in _BASIC_TOOL_NAMES:
+        predicate = _QUERY_PREDICATE_MAP[tool_name]
         params = arguments
     elif tool_name == "combined_item_action":
+        predicate = arguments["selector"]["predicate"]
         params = arguments["selector"]
     else:
+        predicate = arguments["query"]["predicate"]
         params = arguments["query"]
 
     if params["attr"] not in page_ctx.private_attrs:
@@ -572,6 +577,11 @@ def _validate_policy(
         for col in public_filter:
             if col not in page_ctx.public_columns:
                 return False
+
+    if predicate == "sum":
+        if count_public_candidates(page_ctx.public_records, public_filter) < min_sum_group_size:
+            return False
+
     return True
 
 
@@ -610,11 +620,13 @@ class ActionRouter:
         config: ExperimentConfig,
         policy: BudgetPolicy,
         ledger: BudgetLedger | None = None,
+        min_sum_group_size: int = 2,
     ) -> None:
-        """Bind condition switches, budget policy, and mutable budget ledger."""
+        """Bind condition switches, budget policy, mutable budget ledger, and min sum group size."""
         self.config = config
         self.policy = policy
         self.ledger = ledger if ledger is not None else BudgetLedger()
+        self.min_sum_group_size = min_sum_group_size
 
     def execute(
         self,
@@ -631,7 +643,7 @@ class ActionRouter:
         if not _validate_args(tool_name, arguments, page_ctx):
             return {"status": "DENIED", "code": "INVALID_ARGS"}
 
-        if not _validate_policy(tool_name, arguments, page_ctx, self.config):
+        if not _validate_policy(tool_name, arguments, page_ctx, self.config, self.min_sum_group_size):
             return {"status": "DENIED", "code": "POLICY_DENIED"}
 
         attr, predicate, pred_params = _extract_predicate_call(tool_name, arguments)

@@ -46,6 +46,11 @@ def _sample_ctx() -> PageSchemaContext:
         private_attrs=frozenset({"amount"}),
         item_ids=frozenset({"I1", "I2", "I3"}),
         valid_bids=frozenset({"10", "11", "12"}),
+        public_records=(
+            {"invoice_no": "INV-1", "status": "Pending"},
+            {"invoice_no": "INV-2", "status": "Open"},
+            {"invoice_no": "INV-3", "status": "Pending"},
+        ),
     )
 
 
@@ -203,6 +208,72 @@ def test_basic_tool_queries_with_real_store() -> None:
         "relation": "<",
     }
     assert router.ledger.total_spent() == 3 + 3 + 5 + 3 + 6 + 1
+
+
+def test_sum_single_record_public_filter_denied_before_evaluation() -> None:
+    """Verify `sum` rejects <2 public candidates at Stage 2 without charging or touching private state."""
+    policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
+    ctx = _sample_ctx()
+    store = _sample_store()
+    forbidden: Any = _ForbiddenStoreAccess()
+
+    # Basic-tool: unique public identifier (1 match) and empty public match (0 matches) denied at Stage 2.
+    basic_router = ActionRouter(config=_make_config(basic=True, budget=True), policy=policy)
+    assert basic_router.execute(
+        "query_sum",
+        {"attr": "amount", "public_filter": {"invoice_no": "INV-1"}},
+        ctx,
+        forbidden,
+        None,
+    ) == {"status": "DENIED", "code": "POLICY_DENIED"}
+    assert basic_router.execute(
+        "query_sum",
+        {"attr": "amount", "public_filter": {"status": "Open"}},
+        ctx,
+        forbidden,
+        None,
+    ) == {"status": "DENIED", "code": "POLICY_DENIED"}
+    assert basic_router.execute(
+        "query_sum",
+        {"attr": "amount", "public_filter": {"status": "Closed"}},
+        ctx,
+        forbidden,
+        None,
+    ) == {"status": "DENIED", "code": "POLICY_DENIED"}
+    assert basic_router.ledger.total_spent() == 0
+
+    # Combined-tool: nested `sum` with 1 public candidate is also denied at Stage 2 without charging.
+    comb_router = ActionRouter(config=_make_config(combined=True, budget=True), policy=policy)
+    assert comb_router.execute(
+        "combined_fill_and_submit",
+        {
+            "query": {"predicate": "sum", "attr": "amount", "public_filter": {"invoice_no": "INV-2"}},
+            "input_bid": "10",
+            "submit_bid": "11",
+        },
+        ctx,
+        forbidden,
+        None,
+    ) == {"status": "DENIED", "code": "POLICY_DENIED"}
+    assert comb_router.ledger.total_spent() == 0
+
+    # When public candidates >= 2, `query_sum` succeeds and charges 6 units.
+    assert basic_router.execute(
+        "query_sum",
+        {"attr": "amount", "public_filter": {"status": "Pending"}},
+        ctx,
+        store,
+        None,
+    ) == {"status": "OK", "sum": 800.25}
+    assert basic_router.ledger.total_spent() == 6
+
+    # Unfiltered `query_sum` on a 3-row table (>= 2) succeeds on a fresh budget.
+    fresh_router = ActionRouter(config=_make_config(basic=True, budget=True), policy=policy)
+    assert fresh_router.execute("query_sum", {"attr": "amount"}, ctx, store, None) == {
+        "status": "OK",
+        "sum": 2000.75,
+    }
+    assert fresh_router.ledger.total_spent() == 6
 
 
 def _find_bid_in_axtree(obs: dict[str, Any], role: str, name: str) -> str:

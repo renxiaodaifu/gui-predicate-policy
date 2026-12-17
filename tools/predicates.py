@@ -7,12 +7,27 @@ whitelist.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from middleware.state_store import ItemRecord, PrivateStateStore
 
 VALID_OPS = frozenset({"==", "!=", ">", ">=", "<", "<=", "between"})
 VALID_ORDERS = frozenset({"desc", "asc"})
+
+
+def count_public_candidates(
+    public_records: Sequence[dict[str, str]],
+    public_filter: dict[str, str] | None,
+) -> int:
+    """Count records matching `public_filter` using public column values only."""
+    if not public_filter:
+        return len(public_records)
+    return sum(
+        1
+        for rec in public_records
+        if all(rec.get(k) == v for k, v in public_filter.items())
+    )
 
 
 def _filter_by_public(

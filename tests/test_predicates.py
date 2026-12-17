@@ -6,6 +6,7 @@ import pytest
 
 from middleware.state_store import ItemRecord, PrivateStateStore
 from tools.predicates import (
+    count_public_candidates,
     eval_cmp,
     eval_count,
     eval_filter,
@@ -65,3 +66,15 @@ def test_public_filter_rejects_private_column() -> None:
         eval_top_k(store, "amount", k=1, public_filter={"amount": "500.0"})
     with pytest.raises(PermissionError):
         eval_sum(store, "unknown_attr")
+
+
+def test_count_public_candidates() -> None:
+    records = [
+        {"invoice_no": "INV-1", "status": "Pending"},
+        {"invoice_no": "INV-2", "status": "Open"},
+        {"invoice_no": "INV-3", "status": "Pending"},
+    ]
+    assert count_public_candidates(records, None) == 3
+    assert count_public_candidates(records, {"status": "Pending"}) == 2
+    assert count_public_candidates(records, {"invoice_no": "INV-1"}) == 1
+    assert count_public_candidates(records, {"status": "Closed"}) == 0
