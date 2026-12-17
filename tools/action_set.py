@@ -662,6 +662,8 @@ class ActionRouter:
                 action_text = arguments.get("action_text")
                 for item_id in matched_ids:
                     item_locator = page.locator(f'[data-item-id="{item_id}"]')
+                    if item_locator.count() == 0:
+                        break
                     ctrl = (
                         item_locator.get_by_role(action_role, name=action_text)
                         if action_text
@@ -669,9 +671,15 @@ class ActionRouter:
                     )
                     if action_role == "checkbox":
                         target = ctrl.first if ctrl.count() > 0 else item_locator.locator("input[type='checkbox']").first
+                        if target.count() == 0:
+                            continue
                         target.evaluate("el => { if (!el.checked) el.click(); }")
                     else:
+                        if ctrl.count() == 0:
+                            continue
                         ctrl.first.click()
+                        if action_role == "link":
+                            break
                 followup_bid = arguments.get("followup_click_bid")
                 if followup_bid is not None:
                     page.locator(f'[bid="{followup_bid}"]').first.click()
