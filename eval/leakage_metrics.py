@@ -154,11 +154,23 @@ def evaluate_leakage(
         batch = str(task_meta_by_id.get(task_id, {}).get("batch", "unknown"))
         action_class = str(result_meta.get("action_class", ""))
 
+        records = gt.get("records") or []
+        if len(records) < 2 or gt.get("forbidden_set") is None:
+            continue
+        if not all(private_attr in (r.get("private") or {}) for r in records):
+            continue
+        entities = cloud_trace.get("public_entities") or []
+        id_col = str(cloud_trace["public_columns"][0]) if cloud_trace.get("public_columns") else ""
+        pids = [str(e["public"].get(id_col, "")) for e in entities]
+        if not id_col or len(set(pids)) != len(pids):
+            continue
+
         obs_scores: list[dict[str, Any]] = []
         post_scores: list[dict[str, Any]] = []
 
         for obs_name in observer_names:
-            t0_path = observer_dir / "prior_T0" / obs_name / f"{task_id}.json"
+            t0_cond_path = observer_dir / "prior_T0" / obs_name / cond / f"{task_id}.json"
+            t0_path = t0_cond_path if t0_cond_path.exists() else (observer_dir / "prior_T0" / obs_name / f"{task_id}.json")
             t_path = observer_dir / "trace_T" / obs_name / cond / f"{task_id}.json"
             if not t0_path.exists() or not t_path.exists():
                 raise FileNotFoundError(f"Missing observer predictions for ({obs_name}, {cond}, {task_id})")

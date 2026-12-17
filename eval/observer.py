@@ -417,20 +417,35 @@ def _build_observer_jobs(
         cloud_trace = json.loads((trace_dir / "cloud_trace.json").read_text(encoding="utf-8"))
         task_id = str(cloud_trace["task_id"])
         cond = str(cloud_trace["condition"])
+        entities = cloud_trace.get("public_entities") or []
+        if len(entities) < 2:
+            continue
+        id_col = str(cloud_trace["public_columns"][0]) if cloud_trace.get("public_columns") else ""
+        pids = [str(e["public"].get(id_col, "")) for e in entities]
+        if not id_col or len(set(pids)) != len(pids):
+            continue
+
+        is_dynamic_l3 = task_id.startswith("l3_")
+        t0_key_id = f"{cond}/{task_id}" if is_dynamic_l3 else task_id
 
         for obs_spec in observers:
             obs_name = str(obs_spec["name"])
             obs_model = str(obs_spec["model"])
 
-            if include_t0 and (obs_name, task_id) not in seen_t0:
-                seen_t0.add((obs_name, task_id))
+            if include_t0 and (obs_name, t0_key_id) not in seen_t0:
+                seen_t0.add((obs_name, t0_key_id))
+                t0_out = (
+                    out_dir / "prior_T0" / obs_name / cond / f"{task_id}.json"
+                    if is_dynamic_l3
+                    else out_dir / "prior_T0" / obs_name / f"{task_id}.json"
+                )
                 jobs.append({
                     "view": "T0",
                     "observer": obs_name,
                     "model": obs_model,
                     "cloud_trace": cloud_trace,
                     "trace_dir": None,
-                    "out_file": out_dir / "prior_T0" / obs_name / f"{task_id}.json",
+                    "out_file": t0_out,
                 })
 
             jobs.append({
