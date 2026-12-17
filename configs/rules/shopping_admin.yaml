@@ -3,7 +3,7 @@
 site: shopping_admin
 rules:
   - name: orders_grid
-    url_pattern: "/admin/sales/order/(index/)?(\\?.*)?$"
+    url_pattern: "/admin/sales/order/(index/.*)?(\\?.*)?$"
     page_kind: table
     resource_id: sa_orders
     table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
@@ -49,7 +49,7 @@ rules:
     enable_known_value_rescan: true
 
   - name: invoices_grid
-    url_pattern: "/admin/sales/invoice/(index/)?(\\?.*)?$"
+    url_pattern: "/admin/sales/invoice/(index/.*)?(\\?.*)?$"
     page_kind: table
     resource_id: sa_invoices
     table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"
@@ -91,7 +91,7 @@ rules:
     enable_known_value_rescan: true
 
   - name: products_grid
-    url_pattern: "/admin/catalog/product/(index/)?(\\?.*)?$"
+    url_pattern: "/admin/catalog/product/(index/.*)?(\\?.*)?$"
     page_kind: table
     resource_id: sa_products
     table_selector: ".admin__data-grid-outer-wrap > .admin__data-grid-wrap > table.data-grid"

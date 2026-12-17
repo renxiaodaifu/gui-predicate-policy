@@ -83,6 +83,18 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             page.wait_for_load_state("domcontentloaded", timeout=30000)
             rule = self.rule_registry.match(page.url)
             try:
+                if rule is not None and rule.site == "shopping_admin" and rule.page_kind == "table":
+                    page.wait_for_function(
+                        """() => {
+                            const masks = document.querySelectorAll('.admin__data-grid-loading-mask');
+                            for (const m of masks) {
+                                const s = window.getComputedStyle(m);
+                                if (s.display !== 'none' && s.visibility !== 'hidden') return false;
+                            }
+                            return true;
+                        }""",
+                        timeout=15000,
+                    )
                 self._last_transform_summary = extract_and_transform_page(
                     page=page,
                     rule=rule,
