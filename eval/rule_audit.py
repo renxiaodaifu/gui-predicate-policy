@@ -610,9 +610,10 @@ def run_l2_rescan_perturbation(
                         if not val:
                             continue
                         norm = _normalize_numeric_token(val)
-                        is_seen = val in base_store.known_private_strings or (
-                            norm is not None and norm in known_norm_set
-                        )
+                        if norm is None:
+                            # Skip non-numeric header labels matched by `.price` (e.g., "Price").
+                            continue
+                        is_seen = val in base_store.known_private_strings or norm in known_norm_set
                         if is_seen:
                             if val not in seen_targets:
                                 seen_targets.append(val)
