@@ -106,7 +106,7 @@ def login_shopping(
 ) -> None:
     """Log into the Magento 2 shopping storefront customer account."""
     login_url = f"{shop_url.rstrip('/')}/customer/account/login/"
-    page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+    page.goto(login_url, wait_until="networkidle", timeout=60000)
     if page.locator("#email").count() > 0:
         page.fill("#email", email)
         page.fill("#pass", password)
