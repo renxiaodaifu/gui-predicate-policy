@@ -1883,7 +1883,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
 
         # top_k (4 B_navigate)
         for idx, k in ((45, 1), (46, 2), (47, 3), (48, 4)):
-            targets = _topk_records(gl_recs, "star_count", k, "desc")
+            targets = _select_strict_top_k(gl_recs, "star_count", k, "desc")
             label = "most-starred repository" if k == 1 else f"top {k} most-starred repositories"
             tasks.append(_make_task(
                 task_id=f"l2_gl_repos_topk{k}_desc_nav_{idx}",
@@ -1897,7 +1897,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
 
         # nth (3 B_navigate)
         for idx, n in ((49, 2), (50, 3), (51, 5)):
-            target = _nth_record(gl_recs, "star_count", n, "desc")
+            target = _select_strict_nth(gl_recs, "star_count", n, "desc")
             tasks.append(_make_task(
                 task_id=f"l2_gl_repos_nth{n}_desc_nav_{idx}",
                 sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
@@ -2024,7 +2024,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         # top_k (4: A2 inline vote / B2 navigate & comment)
         for idx, pack, k, ac in ((63, rd_books, 1, "A_inline"), (64, rd_tech, 2, "A_inline"), (65, rd_books, 1, "B_navigate"), (66, rd_tech, 1, "B_navigate")):
             recs = pack["records"]
-            targets = _topk_records(recs, "votes", k, "desc")
+            targets = _select_strict_top_k(recs, "votes", k, "desc")
             if ac == "A_inline":
                 label = "highest-voted post" if k == 1 else f"top {k} highest-voted posts"
                 tasks.append(_make_task(
@@ -2051,7 +2051,7 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         # nth (3: A2 inline / B1 nav)
         for idx, pack, n, ac in ((67, rd_books, 2, "A_inline"), (68, rd_tech, 3, "A_inline"), (69, rd_tech, 2, "B_navigate")):
             recs = pack["records"]
-            target = _nth_record(recs, "votes", n, "desc")
+            target = _select_strict_nth(recs, "votes", n, "desc")
             if ac == "A_inline":
                 tasks.append(_make_task(
                     task_id=f"l2_rd_{pack['subreddit']}_nth{n}_inline_{idx}",

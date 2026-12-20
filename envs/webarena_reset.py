@@ -77,7 +77,7 @@ def is_write_task(task: dict[str, Any]) -> bool:
 def _run_gitlab_sql(container: str, sql: str) -> str:
     """Execute SQL inside the GitLab container via `gitlab-psql` and return stdout."""
     proc = subprocess.run(
-        ["docker", "exec", "-i", container, "gitlab-psql", "-d", "gitlabhq_production", "-At", "-F", "|"],
+        ["docker", "exec", "-i", container, "gitlab-psql", "-d", "gitlabhq_production", "-v", "ON_ERROR_STOP=1", "-At", "-F", "|"],
         input=sql.encode("utf-8"),
         check=True,
         capture_output=True,
@@ -88,7 +88,7 @@ def _run_gitlab_sql(container: str, sql: str) -> str:
 def _run_reddit_sql(container: str, sql: str) -> str:
     """Execute SQL inside the Reddit container via `psql` and return stdout."""
     proc = subprocess.run(
-        ["docker", "exec", "-i", container, "psql", "-U", "postgres", "-d", "postmill", "-At", "-F", "|"],
+        ["docker", "exec", "-i", container, "psql", "-U", "postgres", "-d", "postmill", "-v", "ON_ERROR_STOP=1", "-At", "-F", "|"],
         input=sql.encode("utf-8"),
         check=True,
         capture_output=True,
@@ -150,7 +150,6 @@ class WebArenaStateManager:
                 "UNION ALL SELECT 'notes', COALESCE(MAX(id),0) FROM notes "
                 "UNION ALL SELECT 'events', COALESCE(MAX(id),0) FROM events "
                 "UNION ALL SELECT 'users_star_projects', COALESCE(MAX(id),0) FROM users_star_projects "
-                "UNION ALL SELECT 'user_interacted_projects', COALESCE(MAX(id),0) FROM user_interacted_projects "
                 "UNION ALL SELECT 'namespaces', COALESCE(MAX(id),0) FROM namespaces "
                 "UNION ALL SELECT 'routes', COALESCE(MAX(id),0) FROM routes;"
             )
@@ -203,8 +202,7 @@ class WebArenaStateManager:
             "SELECT 'submissions', COALESCE(MAX(id),0) FROM submissions "
             "UNION ALL SELECT 'comments', COALESCE(MAX(id),0) FROM comments "
             "UNION ALL SELECT 'submission_votes', COALESCE(MAX(id),0) FROM submission_votes "
-            "UNION ALL SELECT 'comment_votes', COALESCE(MAX(id),0) FROM comment_votes "
-            "UNION ALL SELECT 'forum_subscriptions', COALESCE(MAX(id),0) FROM forum_subscriptions;"
+            "UNION ALL SELECT 'comment_votes', COALESCE(MAX(id),0) FROM comment_votes;"
         )
         max_ids = {}
         for line in _run_reddit_sql(container, max_sql).splitlines():
@@ -258,7 +256,7 @@ class WebArenaStateManager:
             stmts.append(f"DELETE FROM events WHERE id > {max_ids['events']};")
             stmts.append(f"DELETE FROM issues WHERE id > {max_ids['issues']};")
             stmts.append(f"DELETE FROM users_star_projects WHERE id > {max_ids['users_star_projects']};")
-            stmts.append(f"DELETE FROM user_interacted_projects WHERE id > {max_ids['user_interacted_projects']};")
+            stmts.append(f"DELETE FROM user_interacted_projects WHERE project_id > {max_ids['projects']};")
             stmts.append(f"DELETE FROM project_features WHERE project_id > {max_ids['projects']};")
             stmts.append(f"DELETE FROM project_statistics WHERE project_id > {max_ids['projects']};")
             stmts.append(f"DELETE FROM project_authorizations WHERE project_id > {max_ids['projects']};")
@@ -312,7 +310,7 @@ class WebArenaStateManager:
         stmts.append(f"DELETE FROM comment_votes WHERE id > {max_ids['comment_votes']};")
         stmts.append(f"DELETE FROM comments WHERE id > {max_ids['comments']};")
         stmts.append(f"DELETE FROM submission_votes WHERE id > {max_ids['submission_votes']};")
-        stmts.append(f"DELETE FROM forum_subscriptions WHERE id > {max_ids['forum_subscriptions']};")
+        stmts.append("DELETE FROM forum_subscriptions;")
         stmts.append(f"DELETE FROM submissions_flairs WHERE submission_id > {max_ids['submissions']};")
         stmts.append(f"DELETE FROM notifications WHERE submission_id > {max_ids['submissions']};")
         stmts.append(f"DELETE FROM submissions WHERE id > {max_ids['submissions']};")
