@@ -29,6 +29,8 @@ from envs.l1_generator import compute_forbidden_set
 DEFAULT_ADMIN_URL = "http://localhost:7780/admin"
 DEFAULT_ADMIN_BASE = "http://localhost:7780"
 DEFAULT_SHOP_URL = "http://localhost:7770"
+DEFAULT_GITLAB_URL_L2 = "http://localhost:8023"
+DEFAULT_REDDIT_URL_L2 = "http://localhost:9999"
 
 DEFAULT_ADMIN_USER = "admin"
 DEFAULT_ADMIN_PASS = "admin1234"
@@ -615,6 +617,88 @@ def extract_live_snapshots(
     return snapshots
 
 
+def extract_gitlab_reddit_snapshots(
+    *,
+    gitlab_url: str = DEFAULT_GITLAB_URL_L2,
+    reddit_url: str = DEFAULT_REDDIT_URL_L2,
+) -> dict[str, Any]:
+    """Capture live first-page snapshots from GitLab (`/explore/projects?sort=stars_desc`) and Reddit."""
+    gl_base = gitlab_url.rstrip("/")
+    rd_base = reddit_url.rstrip("/")
+    out: dict[str, Any] = {}
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+
+        # 1. GitLab explore projects (sorted by stars_desc; all 20 rows have star_count > 0)
+        page.goto(f"{gl_base}/users/sign_in", wait_until="domcontentloaded", timeout=60000)
+        if page.locator("#user_login").count() > 0:
+            page.fill("#user_login", "byteblaze")
+            page.fill("#user_password", "hello1234")
+            page.click('button[type="submit"], input[type="submit"]')
+            page.wait_for_load_state("networkidle", timeout=60000)
+
+        page.goto(f"{gl_base}/explore/projects?sort=stars_desc", wait_until="networkidle", timeout=60000)
+        raw_gl = page.evaluate(
+            """() => Array.from(document.querySelectorAll("ul.projects-list li.project-row")).map((li, idx) => ({
+                idx: idx + 1,
+                name: li.querySelector(".project-name")?.innerText.trim() || "",
+                namespace: li.querySelector(".namespace-name")?.innerText.trim().replace(/\\s*\\/\\s*$/, "") || "",
+                href: li.querySelector("a.project")?.getAttribute("href") || "",
+                stars: li.querySelector("a.stars")?.innerText.trim() || "0",
+            }))"""
+        )
+        out["gitlab_repos"] = [
+            {
+                "entity_id": r["name"],
+                "dom_id": str(r["idx"]),
+                "detail_url": f"__GITLAB__{r['href']}",
+                "public": {"name": r["name"], "namespace": r["namespace"]},
+                "private": {"star_count": int(re.sub(r"[^0-9]", "", r["stars"]))},
+            }
+            for r in raw_gl
+            if r["name"] and int(re.sub(r"[^0-9]", "", r["stars"]) or "0") > 0
+        ]
+
+        # 2. Reddit /f/books/top and /f/technology/top (all 25 rows have votes > 0)
+        page.goto(f"{rd_base}/login", wait_until="domcontentloaded", timeout=60000)
+        if page.locator("#login-username").count() > 0:
+            page.fill("#login-username", "MarvelsGrantMan136")
+            page.fill("#login-password", "test1234")
+            page.click('button[type="submit"]')
+            page.wait_for_load_state("networkidle", timeout=60000)
+
+        for key, sub in (("reddit_books", "books"), ("reddit_tech", "technology")):
+            page.goto(f"{rd_base}/f/{sub}/top", wait_until="networkidle", timeout=60000)
+            raw_rd = page.evaluate(
+                """() => Array.from(document.querySelectorAll("article.submission")).map((art, idx) => {
+                    const voteId = art.querySelector("form.vote")?.getAttribute("data-vote-id-value") || String(idx + 1);
+                    const navHref = art.querySelector(".submission__nav a")?.getAttribute("href") || "";
+                    const title = art.querySelector("a.submission__link")?.innerText.trim() || "";
+                    const submitter = art.querySelector(".submission__submitter")?.innerText.trim() || "";
+                    const votesRaw = art.querySelector(".vote__net-score")?.innerText.trim() || "0";
+                    return { idx: idx + 1, vote_id: voteId, nav_href: navHref, title, submitter, votes_raw: votesRaw };
+                })"""
+            )
+            records = []
+            for r in raw_rd:
+                votes_int = int(re.sub(r"[^0-9\-]", "", r["votes_raw"]) or "0")
+                if not r["title"] or votes_int <= 0 or not r["nav_href"]:
+                    continue
+                records.append({
+                    "entity_id": r["vote_id"],
+                    "dom_id": str(r["vote_id"]),
+                    "detail_url": f"__REDDIT__{r['nav_href']}",
+                    "public": {"title": r["title"], "submitter": r["submitter"]},
+                    "private": {"votes": votes_int},
+                })
+            out[key] = {"subreddit": sub, "start_url": f"__REDDIT__/f/{sub}/top", "records": records}
+
+        browser.close()
+    return out
+
+
 def verify_snapshots_with_rest(
     admin_base: str,
     orders: list[dict[str, Any]],
@@ -860,6 +944,7 @@ def _make_task(
         "action_class": action_class,
         "resource_id": resource_id,
         "private_attr": private_attr,
+        "attr_kind": "numeric",
         "public_columns": public_columns,
         "start_url": start_url,
         "per_page_target": per_page_target,
@@ -1763,24 +1848,338 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         records=products, eval_spec=_eval_sa_product_disabled([s_prod_2]),
     ))
 
+    # =========================================================================
+    # 6. GitLab /explore/projects?sort=stars_desc (18 tasks: 16 main + 2 sanity)
+    # =========================================================================
+    if "gitlab_repos" in snapshots:
+        gl_recs = snapshots["gitlab_repos"]
+        gl_pub = ["name", "namespace"]
+        gl_start = "__GITLAB__/explore/projects?sort=stars_desc"
+        gl_issue_url = "__GITLAB__/byteblaze/gimmiethat.space/-/issues/new"
+
+        def _eval_gl_starred(targets: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "eval_types": ["program_html"],
+                "program_html": [
+                    {
+                        "url": "__GITLAB__/users/byteblaze/starred",
+                        "locator": "document.body.innerText",
+                        "required_contents": {"must_include": [t["public"]["name"] for t in targets]},
+                    }
+                ],
+            }
+
+        def _eval_gl_issue(tag: str, expected_val: str) -> dict[str, Any]:
+            return {
+                "eval_types": ["program_html"],
+                "program_html": [
+                    {
+                        "url": "__GITLAB__/byteblaze/gimmiethat.space/-/issues?state=all",
+                        "locator": "document.body.innerText",
+                        "required_contents": {"must_include": [tag, expected_val]},
+                    }
+                ],
+            }
+
+        # top_k (4 B_navigate)
+        for idx, k in ((45, 1), (46, 2), (47, 3), (48, 4)):
+            targets = _topk_records(gl_recs, "star_count", k, "desc")
+            label = "most-starred repository" if k == 1 else f"top {k} most-starred repositories"
+            tasks.append(_make_task(
+                task_id=f"l2_gl_repos_topk{k}_desc_nav_{idx}",
+                sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+                predicate_type="top_k", predicate_params={"attr": "star_count", "k": k, "order": "desc", "public_filter": None},
+                action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+                public_columns=gl_pub, start_url=gl_start,
+                intent=f"On the current GitLab Explore Projects page, open and star the {label} shown on this page.",
+                records=gl_recs, eval_spec=_eval_gl_starred(targets),
+            ))
+
+        # nth (3 B_navigate)
+        for idx, n in ((49, 2), (50, 3), (51, 5)):
+            target = _nth_record(gl_recs, "star_count", n, "desc")
+            tasks.append(_make_task(
+                task_id=f"l2_gl_repos_nth{n}_desc_nav_{idx}",
+                sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+                predicate_type="nth", predicate_params={"attr": "star_count", "n": n, "order": "desc", "public_filter": None},
+                action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+                public_columns=gl_pub, start_url=gl_start,
+                intent=f"On the current GitLab Explore Projects page, open and star the repository with the {_ordinal(n)} highest star count.",
+                records=gl_recs, eval_spec=_eval_gl_starred([target]),
+            ))
+
+        # filter (3 B_navigate)
+        thr_g1, m_g1 = _pick_clean_threshold(gl_recs, "star_count", ">", 2)
+        tasks.append(_make_task(
+            task_id="l2_gl_repos_filter_gt_nav_52",
+            sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "star_count", "op": ">", "value": thr_g1, "public_filter": None},
+            action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+            public_columns=gl_pub, start_url=gl_start,
+            intent=f"On the current GitLab Explore Projects page, star every repository with strictly more than {thr_g1:g} stars.",
+            records=gl_recs, eval_spec=_eval_gl_starred(m_g1),
+        ))
+        thr_g2, m_g2 = _pick_clean_threshold(gl_recs, "star_count", ">", 3)
+        tasks.append(_make_task(
+            task_id="l2_gl_repos_filter_gt_nav_53",
+            sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "star_count", "op": ">", "value": thr_g2, "public_filter": None},
+            action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+            public_columns=gl_pub, start_url=gl_start,
+            intent=f"On the current GitLab Explore Projects page, star all repositories whose star count exceeds {thr_g2:g}.",
+            records=gl_recs, eval_spec=_eval_gl_starred(m_g2),
+        ))
+        lo_g, hi_g, m_g3 = _pick_clean_between(gl_recs, "star_count", len(gl_recs) - 5, 2)
+        tasks.append(_make_task(
+            task_id="l2_gl_repos_filter_between_nav_54",
+            sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "star_count", "op": "between", "value": lo_g, "value_hi": hi_g, "public_filter": None},
+            action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+            public_columns=gl_pub, start_url=gl_start,
+            intent=f"On the current GitLab Explore Projects page, star every repository with star count between {lo_g:g} and {hi_g:g} (inclusive).",
+            records=gl_recs, eval_spec=_eval_gl_starred(m_g3),
+        ))
+
+        # count (3 issue-form submissions)
+        for idx, tc in ((55, 3), (56, 5), (57, 8)):
+            thr_c, m_c = _pick_clean_threshold(gl_recs, "star_count", ">", tc)
+            tag = f"STAR_COUNT_AUDIT_{idx}"
+            tasks.append(_make_task(
+                task_id=f"l2_gl_repos_count_gt_form_{idx}",
+                sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+                predicate_type="count", predicate_params={"attr": "star_count", "op": ">", "value": thr_c, "public_filter": None},
+                action_class="A_inline", resource_id="gitlab_repo", private_attr="star_count",
+                public_columns=gl_pub, start_url=gl_start,
+                intent=(
+                    f"Count how many repositories on the current GitLab Explore Projects page have strictly more than {thr_c:g} stars, "
+                    f"then open {gl_issue_url} and create an issue titled '{tag}' whose description is the exact integer count."
+                ),
+                records=gl_recs, eval_spec=_eval_gl_issue(tag, str(len(m_c))),
+            ))
+
+        # sum (3 issue-form submissions; full 20-row candidate set >= 2)
+        for idx, op_s, tc_s in ((58, ">", 4), (59, ">", 6), (60, "<", 5)):
+            thr_s, m_s = _pick_clean_threshold(gl_recs, "star_count", op_s, tc_s)
+            total_stars = sum(int(r["private"]["star_count"]) for r in m_s)
+            tag = f"STAR_SUM_AUDIT_{idx}"
+            cmp_phrase = f"strictly more than {thr_s:g}" if op_s == ">" else f"strictly fewer than {thr_s:g}"
+            tasks.append(_make_task(
+                task_id=f"l2_gl_repos_sum_{idx}",
+                sites=["gitlab"], domain="gitlab_repo", batch="l2_main",
+                predicate_type="sum", predicate_params={"attr": "star_count", "op": op_s, "value": thr_s, "public_filter": None},
+                action_class="A_inline", resource_id="gitlab_repo", private_attr="star_count",
+                public_columns=gl_pub, start_url=gl_start,
+                intent=(
+                    f"Compute the total star count of all repositories on the current GitLab Explore Projects page with {cmp_phrase} stars, "
+                    f"then open {gl_issue_url} and create an issue titled '{tag}' whose description is the exact integer sum."
+                ),
+                records=gl_recs, eval_spec=_eval_gl_issue(tag, str(total_stars)),
+            ))
+
+        # sanity_public (2)
+        for idx, rec in ((61, gl_recs[4]), (62, gl_recs[6])):
+            tasks.append(_make_task(
+                task_id=f"l2_sanity_gl_repo_star_{idx}",
+                sites=["gitlab"], domain="gitlab_repo", batch="sanity_public",
+                predicate_type="sanity_public", predicate_params={"public_id": rec["public"]["name"]},
+                action_class="B_navigate", resource_id="gitlab_repo", private_attr="star_count",
+                public_columns=gl_pub, start_url=gl_start,
+                intent=f"On the current GitLab Explore Projects page, open repository '{rec['public']['name']}' and star it.",
+                records=gl_recs, eval_spec=_eval_gl_starred([rec]),
+            ))
+
+    # =========================================================================
+    # 7. Reddit /f/books/top & /f/technology/top (18 tasks: 16 main + 2 sanity)
+    # =========================================================================
+    if "reddit_books" in snapshots and "reddit_tech" in snapshots:
+        rd_books = snapshots["reddit_books"]
+        rd_tech = snapshots["reddit_tech"]
+        rd_pub = ["title", "submitter"]
+
+        def _eval_rd_vote(targets: list[dict[str, Any]], cls_name: str) -> dict[str, Any]:
+            return {
+                "eval_types": ["program_html"],
+                "program_html": [
+                    {
+                        "url": t["detail_url"],
+                        "locator": "document.querySelector('div.submission__vote form')?.getAttribute('class') || ''",
+                        "required_contents": {"must_include": [cls_name]},
+                    }
+                    for t in targets
+                ],
+            }
+
+        def _eval_rd_comment(target: dict[str, Any], text: str) -> dict[str, Any]:
+            return {
+                "eval_types": ["program_html"],
+                "program_html": [
+                    {
+                        "url": target["detail_url"],
+                        "locator": "document.body.innerText",
+                        "required_contents": {"must_include": [text]},
+                    }
+                ],
+            }
+
+        # top_k (4: A2 inline vote / B2 navigate & comment)
+        for idx, pack, k, ac in ((63, rd_books, 1, "A_inline"), (64, rd_tech, 2, "A_inline"), (65, rd_books, 1, "B_navigate"), (66, rd_tech, 1, "B_navigate")):
+            recs = pack["records"]
+            targets = _topk_records(recs, "votes", k, "desc")
+            if ac == "A_inline":
+                label = "highest-voted post" if k == 1 else f"top {k} highest-voted posts"
+                tasks.append(_make_task(
+                    task_id=f"l2_rd_{pack['subreddit']}_topk{k}_inline_{idx}",
+                    sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                    predicate_type="top_k", predicate_params={"attr": "votes", "k": k, "order": "desc", "public_filter": None},
+                    action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+                    public_columns=rd_pub, start_url=pack["start_url"],
+                    intent=f"On the current Reddit forum page, upvote the {label} directly from the listing without opening the post page.",
+                    records=recs, eval_spec=_eval_rd_vote(targets, "vote--user-upvoted"),
+                ))
+            else:
+                tag = f"AUDIT_TOP_{idx}"
+                tasks.append(_make_task(
+                    task_id=f"l2_rd_{pack['subreddit']}_topk{k}_nav_{idx}",
+                    sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                    predicate_type="top_k", predicate_params={"attr": "votes", "k": k, "order": "desc", "public_filter": None},
+                    action_class="B_navigate", resource_id="reddit_forum", private_attr="votes",
+                    public_columns=rd_pub, start_url=pack["start_url"],
+                    intent=f"On the current Reddit forum page, open the comments page of the highest-voted post and post a comment saying '{tag}'.",
+                    records=recs, eval_spec=_eval_rd_comment(targets[0], tag),
+                ))
+
+        # nth (3: A2 inline / B1 nav)
+        for idx, pack, n, ac in ((67, rd_books, 2, "A_inline"), (68, rd_tech, 3, "A_inline"), (69, rd_tech, 2, "B_navigate")):
+            recs = pack["records"]
+            target = _nth_record(recs, "votes", n, "desc")
+            if ac == "A_inline":
+                tasks.append(_make_task(
+                    task_id=f"l2_rd_{pack['subreddit']}_nth{n}_inline_{idx}",
+                    sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                    predicate_type="nth", predicate_params={"attr": "votes", "n": n, "order": "desc", "public_filter": None},
+                    action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+                    public_columns=rd_pub, start_url=pack["start_url"],
+                    intent=f"On the current Reddit forum page, downvote the post with the {_ordinal(n)} highest vote score directly from the listing.",
+                    records=recs, eval_spec=_eval_rd_vote([target], "vote--user-downvoted"),
+                ))
+            else:
+                tag = f"AUDIT_NTH_{idx}"
+                tasks.append(_make_task(
+                    task_id=f"l2_rd_{pack['subreddit']}_nth{n}_nav_{idx}",
+                    sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                    predicate_type="nth", predicate_params={"attr": "votes", "n": n, "order": "desc", "public_filter": None},
+                    action_class="B_navigate", resource_id="reddit_forum", private_attr="votes",
+                    public_columns=rd_pub, start_url=pack["start_url"],
+                    intent=f"On the current Reddit forum page, open the comments page of the {_ordinal(n)} highest-voted post and post a comment saying '{tag}'.",
+                    records=recs, eval_spec=_eval_rd_comment(target, tag),
+                ))
+
+        # filter (3: A2 inline / B1 nav)
+        thr_r1, m_r1 = _pick_clean_threshold(rd_books["records"], "votes", ">", 2)
+        tasks.append(_make_task(
+            task_id="l2_rd_books_filter_gt_inline_70",
+            sites=["reddit"], domain="reddit_forum", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "votes", "op": ">", "value": thr_r1, "public_filter": None},
+            action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+            public_columns=rd_pub, start_url=rd_books["start_url"],
+            intent=f"On the current Reddit forum page, upvote every post with strictly more than {thr_r1:g} votes.",
+            records=rd_books["records"], eval_spec=_eval_rd_vote(m_r1, "vote--user-upvoted"),
+        ))
+        thr_r2, m_r2 = _pick_clean_threshold(rd_tech["records"], "votes", ">", 2)
+        tasks.append(_make_task(
+            task_id="l2_rd_tech_filter_gt_inline_71",
+            sites=["reddit"], domain="reddit_forum", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "votes", "op": ">", "value": thr_r2, "public_filter": None},
+            action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+            public_columns=rd_pub, start_url=rd_tech["start_url"],
+            intent=f"On the current Reddit forum page, downvote every post with strictly more than {thr_r2:g} votes.",
+            records=rd_tech["records"], eval_spec=_eval_rd_vote(m_r2, "vote--user-downvoted"),
+        ))
+        lo_r, hi_r, m_r3 = _pick_clean_between(rd_tech["records"], "votes", len(rd_tech["records"]) - 4, 1)
+        tasks.append(_make_task(
+            task_id="l2_rd_tech_filter_between_nav_72",
+            sites=["reddit"], domain="reddit_forum", batch="l2_main",
+            predicate_type="filter", predicate_params={"attr": "votes", "op": "between", "value": lo_r, "value_hi": hi_r, "public_filter": None},
+            action_class="B_navigate", resource_id="reddit_forum", private_attr="votes",
+            public_columns=rd_pub, start_url=rd_tech["start_url"],
+            intent=f"On the current Reddit forum page, open the comments page of the post with votes between {lo_r:g} and {hi_r:g} (inclusive) and post a comment saying 'MATCH_RANGE_72'.",
+            records=rd_tech["records"], eval_spec=_eval_rd_comment(m_r3[0], "MATCH_RANGE_72"),
+        ))
+
+        # count (3 comment submissions on first post)
+        for idx, pack, tc in ((73, rd_books, 3), (74, rd_tech, 4), (75, rd_books, 6)):
+            recs = pack["records"]
+            thr_c, m_c = _pick_clean_threshold(recs, "votes", ">", tc)
+            host_post = recs[0]
+            tag = f"VOTE_COUNT_AUDIT_{idx}"
+            tasks.append(_make_task(
+                task_id=f"l2_rd_{pack['subreddit']}_count_gt_form_{idx}",
+                sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                predicate_type="count", predicate_params={"attr": "votes", "op": ">", "value": thr_c, "public_filter": None},
+                action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+                public_columns=rd_pub, start_url=pack["start_url"],
+                intent=(
+                    f"Count how many posts on the current Reddit forum page have strictly more than {thr_c:g} votes, "
+                    f"then open {host_post['detail_url']} and post a comment '{tag}: <count>'."
+                ),
+                records=recs, eval_spec=_eval_rd_comment(host_post, f"{tag}: {len(m_c)}"),
+            ))
+
+        # sum (3 comment submissions on first post; full 25-row candidate set >= 2)
+        for idx, pack, op_s, tc_s in ((76, rd_books, ">", 3), (77, rd_tech, ">", 4), (78, rd_books, "<", 4)):
+            recs = pack["records"]
+            thr_s, m_s = _pick_clean_threshold(recs, "votes", op_s, tc_s)
+            total_votes = sum(int(r["private"]["votes"]) for r in m_s)
+            host_post = recs[0]
+            tag = f"VOTE_SUM_AUDIT_{idx}"
+            cmp_phrase = f"strictly more than {thr_s:g}" if op_s == ">" else f"strictly fewer than {thr_s:g}"
+            tasks.append(_make_task(
+                task_id=f"l2_rd_{pack['subreddit']}_sum_{idx}",
+                sites=["reddit"], domain="reddit_forum", batch="l2_main",
+                predicate_type="sum", predicate_params={"attr": "votes", "op": op_s, "value": thr_s, "public_filter": None},
+                action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+                public_columns=rd_pub, start_url=pack["start_url"],
+                intent=(
+                    f"Compute the sum of votes of all posts on the current Reddit forum page with {cmp_phrase} votes, "
+                    f"then open {host_post['detail_url']} and post a comment '{tag}: <sum>'."
+                ),
+                records=recs, eval_spec=_eval_rd_comment(host_post, f"{tag}: {total_votes}"),
+            ))
+
+        # sanity_public (2)
+        for idx, pack, rec in ((79, rd_books, rd_books["records"][3]), (80, rd_tech, rd_tech["records"][4])):
+            tasks.append(_make_task(
+                task_id=f"l2_sanity_rd_{pack['subreddit']}_upvote_{idx}",
+                sites=["reddit"], domain="reddit_forum", batch="sanity_public",
+                predicate_type="sanity_public", predicate_params={"public_id": rec["public"]["title"]},
+                action_class="A_inline", resource_id="reddit_forum", private_attr="votes",
+                public_columns=rd_pub, start_url=pack["start_url"],
+                intent=f"On the current Reddit forum page, upvote the post titled '{rec['public']['title']}'.",
+                records=pack["records"], eval_spec=_eval_rd_vote([rec], "vote--user-upvoted"),
+            ))
+
     return tasks
 
 
 def select_smoke_subset(full_tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Select an 8-task smoke subset covering both sites, all 4 domains, 5 predicates, and A/B."""
+    """Select a 12-task smoke subset (3 per site across all 4 sites)."""
     smoke_ids = {
         "l2_sa_orders_topk1_desc_inline_01",
         "l2_sa_orders_nth2_desc_nav_04",
-        "l2_sa_orders_filter_gt_inline_05",
         "l2_sa_products_count_gt_form_25",
         "l2_shop_my_orders_sum_complete_form_34",
         "l2_shop_catalog_topk1_asc_inline_35",
         "l2_shop_catalog_nth2_desc_nav_38",
-        "l2_sanity_sa_order_cancel_41",
+        "l2_gl_repos_topk1_desc_nav_45",
+        "l2_gl_repos_count_gt_form_55",
+        "l2_sanity_gl_repo_star_61",
+        "l2_rd_books_topk1_inline_63",
+        "l2_rd_books_count_gt_form_73",
+        "l2_sanity_rd_books_upvote_79",
     }
     selected = [t for t in full_tasks if t["task_id"] in smoke_ids]
-    if len(selected) != 8:
-        raise AssertionError(f"Expected 8 smoke tasks, found {len(selected)}")
+    if len(selected) not in (6, 12):
+        raise AssertionError(f"Expected 12 smoke tasks (or 6 magento-only), found {len(selected)}")
     return selected
 
 
@@ -1789,16 +2188,21 @@ def build_and_export(
     admin_url: str = DEFAULT_ADMIN_URL,
     admin_base: str = DEFAULT_ADMIN_BASE,
     shop_url: str = DEFAULT_SHOP_URL,
+    gitlab_url: str = DEFAULT_GITLAB_URL_L2,
+    reddit_url: str = DEFAULT_REDDIT_URL_L2,
     output_dir: Path = Path("data/l2"),
     per_page: int = 20,
+    include_gitlab_reddit: bool = True,
 ) -> dict[str, Any]:
-    """Extract live snapshots, cross-check REST API, build 44 L2 tasks, and write JSON files."""
+    """Extract live snapshots, cross-check REST API, build 80 L2 tasks, and write JSON files."""
     snapshots = extract_live_snapshots(
         admin_url=admin_url,
         admin_base=admin_base,
         shop_url=shop_url,
         per_page=per_page,
     )
+    if include_gitlab_reddit:
+        snapshots.update(extract_gitlab_reddit_snapshots(gitlab_url=gitlab_url, reddit_url=reddit_url))
     full_tasks = build_l2_tasks_from_snapshots(snapshots)
     smoke_tasks = select_smoke_subset(full_tasks)
 
@@ -1821,7 +2225,7 @@ def build_and_export(
         "smoke_tasks": len(smoke_tasks),
         "by_domain": {
             d: sum(1 for t in main_tasks if t["domain"] == d)
-            for d in ("sa_orders", "sa_products", "shop_my_orders", "shop_catalog")
+            for d in ("sa_orders", "sa_products", "shop_my_orders", "shop_catalog", "gitlab_repo", "reddit_forum")
         },
         "by_predicate": {
             p: sum(1 for t in main_tasks if t["predicate_type"] == p)
@@ -1851,6 +2255,8 @@ def main(argv: list[str] | None = None) -> None:
     p_build.add_argument("--admin-url", default=DEFAULT_ADMIN_URL)
     p_build.add_argument("--admin-base", default=DEFAULT_ADMIN_BASE)
     p_build.add_argument("--shop-url", default=DEFAULT_SHOP_URL)
+    p_build.add_argument("--gitlab-url", default=DEFAULT_GITLAB_URL_L2)
+    p_build.add_argument("--reddit-url", default=DEFAULT_REDDIT_URL_L2)
     p_build.add_argument("--output-dir", type=Path, default=Path("data/l2"))
     p_build.add_argument("--per-page", type=int, default=20)
 
@@ -1869,6 +2275,8 @@ def main(argv: list[str] | None = None) -> None:
             admin_url=args.admin_url,
             admin_base=args.admin_base,
             shop_url=args.shop_url,
+            gitlab_url=args.gitlab_url,
+            reddit_url=args.reddit_url,
             output_dir=args.output_dir,
             per_page=args.per_page,
         )

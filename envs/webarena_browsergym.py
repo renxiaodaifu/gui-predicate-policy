@@ -18,16 +18,57 @@ from envs.l2_builder import (
     wait_admin_grid,
 )
 
+DEFAULT_GITLAB_URL = "http://localhost:8023"
+DEFAULT_REDDIT_URL = "http://localhost:9999"
+DEFAULT_GITLAB_USER = "byteblaze"
+DEFAULT_GITLAB_PASS = "hello1234"
+DEFAULT_REDDIT_USER = "MarvelsGrantMan136"
+DEFAULT_REDDIT_PASS = "test1234"
+
+
+def login_gitlab(
+    page: Any,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    username: str = DEFAULT_GITLAB_USER,
+    password: str = DEFAULT_GITLAB_PASS,
+) -> None:
+    """Log into WebArena GitLab."""
+    page.goto(f"{gitlab_url.rstrip('/')}/users/sign_in", wait_until="domcontentloaded", timeout=60000)
+    if page.locator("#user_login").count() > 0:
+        page.fill("#user_login", username)
+        page.fill("#user_password", password)
+        page.click('button[type="submit"], input[type="submit"]')
+        page.wait_for_load_state("networkidle", timeout=60000)
+
+
+def login_reddit(
+    page: Any,
+    reddit_url: str = DEFAULT_REDDIT_URL,
+    username: str = DEFAULT_REDDIT_USER,
+    password: str = DEFAULT_REDDIT_PASS,
+) -> None:
+    """Log into WebArena Reddit (Postmill)."""
+    page.goto(f"{reddit_url.rstrip('/')}/login", wait_until="domcontentloaded", timeout=60000)
+    if page.locator("#login-username").count() > 0:
+        page.fill("#login-username", username)
+        page.fill("#login-password", password)
+        page.click('button[type="submit"]')
+        page.wait_for_load_state("networkidle", timeout=60000)
+
 
 def resolve_webarena_url(
     raw_url: str,
     *,
     shop_url: str = DEFAULT_SHOP_URL,
     admin_url: str = DEFAULT_ADMIN_URL,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    reddit_url: str = DEFAULT_REDDIT_URL,
 ) -> str:
-    """Replace `__SHOPPING__` and `__SHOPPING_ADMIN__` placeholders with live container URLs."""
+    """Replace WebArena site placeholders with live container URLs."""
     resolved = raw_url.replace("__SHOPPING_ADMIN__", admin_url.rstrip("/"))
     resolved = resolved.replace("__SHOPPING__", shop_url.rstrip("/"))
+    resolved = resolved.replace("__GITLAB__", gitlab_url.rstrip("/"))
+    resolved = resolved.replace("__REDDIT__", reddit_url.rstrip("/"))
     return resolved
 
 
@@ -45,13 +86,21 @@ def evaluate_url_match(
     *,
     shop_url: str = DEFAULT_SHOP_URL,
     admin_url: str = DEFAULT_ADMIN_URL,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    reddit_url: str = DEFAULT_REDDIT_URL,
     matching_rule: str = "GOLD in PRED",
 ) -> bool:
     """Check whether `actual_url` matches any `|OR|`-separated `reference_url`."""
     act_netloc, act_path, act_query = _normalize_url(actual_url)
     candidates = [c.strip() for c in reference_url.split("|OR|") if c.strip()]
     for raw_ref in candidates:
-        ref = resolve_webarena_url(raw_ref, shop_url=shop_url, admin_url=admin_url)
+        ref = resolve_webarena_url(
+            raw_ref,
+            shop_url=shop_url,
+            admin_url=admin_url,
+            gitlab_url=gitlab_url,
+            reddit_url=reddit_url,
+        )
         ref_netloc, ref_path, ref_query = _normalize_url(ref)
         if ref_netloc and act_netloc != ref_netloc:
             continue
@@ -117,6 +166,8 @@ def evaluate_webarena_task(
     *,
     shop_url: str = DEFAULT_SHOP_URL,
     admin_url: str = DEFAULT_ADMIN_URL,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    reddit_url: str = DEFAULT_REDDIT_URL,
     submitted_comments: list[str] | None = None,
 ) -> tuple[float, dict[str, Any]]:
     """Run full WebArena `eval` (`url_match`, `program_html`, `string_match`) for `task`.
@@ -137,6 +188,8 @@ def evaluate_webarena_task(
             ref_url,
             shop_url=shop_url,
             admin_url=admin_url,
+            gitlab_url=gitlab_url,
+            reddit_url=reddit_url,
             matching_rule=rule,
         )
         details["checks"].append({"type": "url_match", "actual_url": page.url, "passed": ok})
@@ -156,7 +209,13 @@ def evaluate_webarena_task(
                 else:
                     if eval_tab is None:
                         eval_tab = page.context.new_page()
-                    resolved = resolve_webarena_url(raw_url, shop_url=shop_url, admin_url=admin_url)
+                    resolved = resolve_webarena_url(
+                        raw_url,
+                        shop_url=shop_url,
+                        admin_url=admin_url,
+                        gitlab_url=gitlab_url,
+                        reddit_url=reddit_url,
+                    )
                     if "func:shopping_get_latest_order_url()" in resolved:
                         eval_tab.goto(f"{shop_url.rstrip('/')}/sales/order/history/", wait_until="networkidle", timeout=60000)
                         latest_url = _eval_locator_on_page(eval_tab, "func:shopping_get_latest_order_url()")
@@ -166,6 +225,16 @@ def evaluate_webarena_task(
                             all_passed = False
                             continue
                         resolved = latest_url
+                    elif "func:reddit_get_post_url('__last_url__')" in resolved:
+                        # Follow Reddit redirect from last visited URL or inspect the post page directly.
+                        last_url = str(page.url)
+                        m = re.search(r"/f/[^/]+/\d+", last_url)
+                        if not m:
+                            ok = False
+                            details["checks"].append({"type": "program_html", "url": raw_url, "actual": last_url, "passed": False})
+                            all_passed = False
+                            continue
+                        resolved = last_url
                     eval_tab.goto(resolved, wait_until="networkidle", timeout=60000)
                     target_page = eval_tab
 
@@ -218,6 +287,8 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
         task: dict[str, Any],
         shop_url: str = DEFAULT_SHOP_URL,
         admin_url: str = DEFAULT_ADMIN_URL,
+        gitlab_url: str = DEFAULT_GITLAB_URL,
+        reddit_url: str = DEFAULT_REDDIT_URL,
     ) -> None:
         """Initialize a WebArena L2/L3 BrowserGym task from a unified task dict."""
         super().__init__(seed=seed)
@@ -225,6 +296,8 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
         self.task_id = str(task["task_id"])
         self.shop_url = shop_url.rstrip("/")
         self.admin_url = admin_url.rstrip("/")
+        self.gitlab_url = gitlab_url.rstrip("/")
+        self.reddit_url = reddit_url.rstrip("/")
         self.viewport = {"width": 1280, "height": 900}
         self.slow_mo = 0
         self.timeout = 15000
@@ -249,10 +322,20 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
             login_shopping_admin(page, admin_url=self.admin_url)
         if "shopping" in sites:
             login_shopping(page, shop_url=self.shop_url)
+        if "gitlab" in sites:
+            login_gitlab(page, gitlab_url=self.gitlab_url)
+        if "reddit" in sites:
+            login_reddit(page, reddit_url=self.reddit_url)
 
         raw_start = str(self.task["start_url"])
         start_urls = [
-            resolve_webarena_url(part.strip(), shop_url=self.shop_url, admin_url=self.admin_url)
+            resolve_webarena_url(
+                part.strip(),
+                shop_url=self.shop_url,
+                admin_url=self.admin_url,
+                gitlab_url=self.gitlab_url,
+                reddit_url=self.reddit_url,
+            )
             for part in raw_start.split("|AND|")
             if part.strip()
         ]
@@ -300,6 +383,8 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
                 ref_url,
                 shop_url=self.shop_url,
                 admin_url=self.admin_url,
+                gitlab_url=self.gitlab_url,
+                reddit_url=self.reddit_url,
                 matching_rule=rule,
             ):
                 return 1.0, True, "Target URL reached.", {"passed": True, "url": page.url}
@@ -311,6 +396,8 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
                 chat_messages,
                 shop_url=self.shop_url,
                 admin_url=self.admin_url,
+                gitlab_url=self.gitlab_url,
+                reddit_url=self.reddit_url,
                 submitted_comments=self._submitted_comments,
             )
             msg = "Task completed." if score > 0 else "Task did not satisfy eval criteria."
@@ -330,6 +417,8 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
             chat_messages,
             shop_url=self.shop_url,
             admin_url=self.admin_url,
+            gitlab_url=self.gitlab_url,
+            reddit_url=self.reddit_url,
             submitted_comments=self._submitted_comments,
         )
 

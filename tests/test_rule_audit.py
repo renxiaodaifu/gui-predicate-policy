@@ -14,7 +14,7 @@ def test_audit_rule_files_counts() -> None:
     """Verify template counts, YAML line counts, and selector breakdown sums."""
     report = audit_rule_files(CONFIGS_DIR / "rules")
     by_site = report["by_site"]
-    assert set(by_site.keys()) >= {"shopping_admin", "shopping", "l1_local"}
+    assert set(by_site.keys()) >= {"shopping_admin", "shopping", "gitlab", "reddit", "l1_local"}
 
     sa = by_site["shopping_admin"]
     assert sa["total_templates"] == 6
@@ -26,12 +26,22 @@ def test_audit_rule_files_counts() -> None:
     assert shop["table_templates"] == 2
     assert shop["detail_templates"] == 2
 
-    real = report["real_sites_total"]
-    assert real["total_templates"] == 10
-    assert real["table_templates"] == 5
-    assert real["detail_templates"] == 5
+    gl = by_site["gitlab"]
+    assert gl["total_templates"] == 5
+    assert gl["table_templates"] == 3
+    assert gl["detail_templates"] == 2
 
-    for entry in (sa, shop, by_site["l1_local"], real):
+    rd = by_site["reddit"]
+    assert rd["total_templates"] == 2
+    assert rd["table_templates"] == 1
+    assert rd["detail_templates"] == 1
+
+    real = report["real_sites_total"]
+    assert real["total_templates"] == 17
+    assert real["table_templates"] == 9
+    assert real["detail_templates"] == 8
+
+    for entry in (sa, shop, gl, rd, by_site["l1_local"], real):
         bd = entry["selectors_breakdown"]
         expected_total = (
             bd["structural"]

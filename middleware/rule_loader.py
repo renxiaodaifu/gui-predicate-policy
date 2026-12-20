@@ -24,6 +24,7 @@ class ExperimentConfig:
     enable_combined_tool: bool
     enable_budget: bool
     enable_local_llm: bool
+    disable_sort_controls: bool = False
     optional: bool = False
 
 
@@ -84,6 +85,7 @@ def load_condition_config(conditions_path: Path, condition_name: str) -> Experim
         enable_combined_tool=bool(entry["enable_combined_tool"]),
         enable_budget=bool(entry["enable_budget"]),
         enable_local_llm=bool(entry["enable_local_llm"]),
+        disable_sort_controls=bool(entry["disable_sort_controls"]),
         optional=bool(entry.get("optional", False)),
     )
 

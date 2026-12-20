@@ -209,3 +209,62 @@ def test_score_single_prediction_and_paired_max_aggregation(tmp_path: Path) -> N
     assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["n_tasks"] == 1
     assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["poa_f"] == 1.0
     assert leak["post_action_leakage_b_navigate"]["private_basic_tool_budget"]["post_delta_order"] == 1.0
+
+
+def test_timestamp_scoring_stats_and_multirepeat_discovery(tmp_path: Path) -> None:
+    """Verify timestamp-only observer/scoring, `eval.stats`, and `rep_<r>` discovery."""
+    from eval.stats import (
+        bootstrap_mean_ci,
+        compute_observer_spread,
+        exact_mcnemar_test,
+        match_l3_table_subset,
+        paired_permutation_test,
+        wilcoxon_signed_rank_test,
+        wilson_ci,
+    )
+    from eval.task_metrics import discover_trace_dirs, parse_trace_location
+
+    # Timestamp-only JSON parsing (no values required)
+    notes, ranking, values = parse_and_validate_prediction(
+        '{"notes": "ordered by date", "ranking": ["P1", "P2"]}',
+        ["P1", "P2"],
+        require_values=False,
+    )
+    assert notes == "ordered by date"
+    assert ranking == ["P1", "P2"]
+    assert values == {}
+
+    gt = _sample_ground_truth()
+    ts_pred = {"valid": True, "ranking_entity_ids": ["E01", "E02", "E03"], "values_by_entity_id": None}
+    ts_score = score_single_prediction(gt, ts_pred, "amount", attr_kind="timestamp")
+    assert ts_score == {"poa_f": 1.0, "mdre_f": None, "v_f": None}
+
+    # Wilson CI, bootstrap CI, McNemar, Wilcoxon, permutation, observer spread, matched table
+    lo, hi = wilson_ci(8, 10)
+    assert 0.4 < lo < 0.8 < hi < 1.0
+    bci = bootstrap_mean_ci([0.1, 0.2, 0.3, 0.4], n_resamples=500, seed=42)
+    assert bci["ci_low"] <= bci["mean"] <= bci["ci_high"]
+    assert exact_mcnemar_test([1, 1, 1, 1, 1, 1, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0])["p_value"] < 0.05
+    assert wilcoxon_signed_rank_test([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [0.0] * 6)["p_value"] < 0.05
+    assert paired_permutation_test([1.0, 1.0, 1.0, 1.0, 1.0], [0.0] * 5, n_resamples=500, seed=42)["mean_diff"] == 1.0
+    spread = compute_observer_spread({"a": [0.5, 0.7], "b": [0.6, 0.8]})
+    assert spread["cross_observer_range"] == 0.1
+
+    matched = match_l3_table_subset(
+        {
+            "c1": [{"task_id": "t1", "repeat_idx": 0, "table_hash": "h1"}, {"task_id": "t2", "repeat_idx": 0, "table_hash": "h2"}],
+            "c2": [{"task_id": "t1", "repeat_idx": 0, "table_hash": "h1"}, {"task_id": "t2", "repeat_idx": 0, "table_hash": "h3"}],
+        },
+        "c1",
+        "c2",
+    )
+    assert len(matched) == 1
+
+    # Multi-repeat trace discovery
+    for rep in (0, 1):
+        d = tmp_path / f"rep_{rep}" / "private_no_sort" / "l2_test_01"
+        d.mkdir(parents=True)
+        (d / "cloud_trace.json").write_text("{}", encoding="utf-8")
+    found = discover_trace_dirs([tmp_path])
+    assert len(found) == 2
+    assert [parse_trace_location(p) for p in found] == [(0, "private_no_sort", "l2_test_01"), (1, "private_no_sort", "l2_test_01")]

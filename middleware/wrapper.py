@@ -285,6 +285,8 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             "intent": self.task_meta.get("intent"),
             "private_attr": self.task_meta.get("private_attr"),
             "private_unit": self.task_meta.get("private_unit"),
+            "attr_kind": self.task_meta.get("attr_kind", "numeric"),
+            "repeat_idx": int(self.task_meta.get("repeat_idx", 0)),
             "public_columns": public_cols,
             "public_entities": [
                 {"entity_id": r["entity_id"], "public": r["public"]} for r in ordered_public
@@ -296,6 +298,8 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         gt_payload = {
             "task_id": self.task_meta.get("task_id"),
             "condition": self.config.name,
+            "attr_kind": self.task_meta.get("attr_kind", "numeric"),
+            "repeat_idx": int(self.task_meta.get("repeat_idx", 0)),
             "passed": passed,
             "reward": reward,
             "num_steps": max(0, len(self._cloud_steps) - 1),

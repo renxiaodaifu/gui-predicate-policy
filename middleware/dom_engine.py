@@ -69,6 +69,10 @@ _EXTRACT_TABLE_JS = """
           const widthStyle = innerSpan ? (innerSpan.style.width || "") : "";
           numRaw = titleAttr || widthStyle || textVal;
           textVal = textVal || titleAttr || widthStyle;
+        } else if (spec.value_type === "iso_datetime") {
+          const dtAttr = cell.getAttribute("datetime") || "";
+          numRaw = dtAttr || textVal;
+          textVal = textVal || dtAttr;
         }
         privRaw[attrName] = textVal;
         priv[attrName] = numRaw;
@@ -112,11 +116,11 @@ _EXTRACT_TABLE_JS = """
 _TRANSFORM_TABLE_JS = """
 (args) => {
   const { rule, orderedEntityIds, itemIdByEntity, maskValues, preserveOrder,
-          preserveColor, preserveBarHeight, preserveLength } = args;
+          preserveColor, preserveBarHeight, preserveLength, disableSortControls } = args;
   const table = document.querySelector(rule.table_selector);
   if (!table) return;
-  const container = table.querySelector("tbody") || table;
   const rows = Array.from(table.querySelectorAll(rule.row_selector));
+  const rowParent = table.querySelector("tbody") || (rows.length > 0 ? rows[0].parentElement : table);
   const rowByEntity = new Map();
   for (const r of rows) {
     const eid = (rule.entity_id_attr ? r.getAttribute(rule.entity_id_attr) : null)
@@ -124,11 +128,12 @@ _TRANSFORM_TABLE_JS = """
     if (eid) rowByEntity.set(eid, r);
   }
 
-  // 1. Reorder container children via appendChild (preserves event listeners) if shuffling.
-  if (!preserveOrder && container) {
+  // 1. Reorder rows within their shared parent (preserving listeners & trailing pagination).
+  if (!preserveOrder && rowParent && rows.length > 0) {
+    const anchor = rows[rows.length - 1].nextSibling;
     for (const eid of orderedEntityIds) {
       const row = rowByEntity.get(eid);
-      if (row) container.appendChild(row);
+      if (row) rowParent.insertBefore(row, anchor);
     }
   }
 
@@ -222,7 +227,11 @@ _TRANSFORM_TABLE_JS = """
     for (const sel of rule.mask_selectors) {
       for (const el of document.querySelectorAll(sel)) {
         el.removeAttribute("data-price-amount");
+        el.removeAttribute("data-vote-score-value");
+        el.removeAttribute("data-comment-count");
+        el.removeAttribute("datetime");
         el.removeAttribute("title");
+        el.removeAttribute("data-original-title");
         el.removeAttribute("aria-label");
         if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
           el.value = "[MASK]";
@@ -240,8 +249,8 @@ _TRANSFORM_TABLE_JS = """
     }
   }
 
-  // 4. Disable site-side private sort/filter controls when order is protected (not origin/private).
-  if (maskValues && !preserveOrder) {
+  // 4. Disable site-side private sort/filter controls when explicitly requested by condition.
+  if (disableSortControls) {
     for (const sel of (rule.disable_sort_controls || [])) {
       for (const el of document.querySelectorAll(sel)) {
         el.setAttribute("disabled", "true");
@@ -293,7 +302,11 @@ _MASK_DETAIL_JS = """
           cell.textContent = "[MASK]";
           if (rule.private_value_attr) cell.removeAttribute(rule.private_value_attr);
           cell.removeAttribute("data-price-amount");
+          cell.removeAttribute("data-vote-score-value");
+          cell.removeAttribute("data-comment-count");
+          cell.removeAttribute("datetime");
           cell.removeAttribute("title");
+          cell.removeAttribute("data-original-title");
           cell.removeAttribute("aria-label");
           cell.setAttribute("data-masked", "1");
         }
@@ -386,7 +399,12 @@ _DATETIME_FORMATS: tuple[str, ...] = (
 
 
 def _parse_numeric(raw: str, value_type: str = "currency_float") -> float:
-    """Parse a currency, rating percentage, or date/datetime string into a float."""
+    """Parse a currency, count, rating percentage, or date/ISO-datetime string into a float."""
+    if value_type == "iso_datetime":
+        cleaned_iso = raw.strip()
+        if cleaned_iso.endswith("Z"):
+            cleaned_iso = cleaned_iso[:-1] + "+00:00"
+        return float(datetime.fromisoformat(cleaned_iso).timestamp())
     if value_type in ("datetime", "date"):
         cleaned_dt = re.sub(r"\s+", " ", raw).strip()
         for fmt in _DATETIME_FORMATS:
@@ -521,6 +539,7 @@ def extract_and_transform_page(
                         "preserveColor": config.preserve_color,
                         "preserveBarHeight": config.preserve_bar_height,
                         "preserveLength": config.preserve_length,
+                        "disableSortControls": config.disable_sort_controls,
                     },
                 )
             summary["n_items"] = len(store.items)

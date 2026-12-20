@@ -1,0 +1,102 @@
+# Site-level DOM annotation rules for WebArena GitLab (:8023).
+# All selectors verified against live container DOM on cocoa (:8023).
+site: gitlab
+rules:
+  - name: explore_projects
+    url_pattern: "/explore/projects(/starred|/trending)?(\\?.*)?$"
+    page_kind: table
+    resource_id: gitlab_repo
+    table_selector: "ul.projects-list"
+    row_selector: "li.project-row"
+    entity_id_selector: ".project-name"
+    row_detail_link: "a.project"
+    public_fields:
+      name: ".project-name"
+      namespace: ".namespace-name"
+    private_fields:
+      star_count:
+        selector: "a.stars"
+        value_type: int_count
+        strip_attributes:
+          - title
+          - aria-label
+          - data-original-title
+    mask_selectors:
+      - "a.stars"
+    disable_sort_controls:
+      - "#sort-projects-dropdown"
+      - ".js-project-filter-dropdown-wrap button"
+      - ".js-project-filter-dropdown-wrap .dropdown-menu a"
+    enable_known_value_rescan: true
+
+  - name: dashboard_issues_list
+    url_pattern: "/dashboard/issues(\\?.*)?$"
+    page_kind: table
+    resource_id: gitlab_repo
+    table_selector: "ul.issues-list"
+    row_selector: "li.issue"
+    entity_id_selector: ".issuable-reference"
+    row_detail_link: ".issue-title-text a"
+    public_fields:
+      issue_ref: ".issuable-reference"
+      title: ".issue-title-text a"
+    private_fields:
+      created_at:
+        selector: "time.js-timeago"
+        value_type: iso_datetime
+        strip_attributes:
+          - datetime
+          - title
+          - data-original-title
+          - aria-label
+    mask_selectors:
+      - "time.js-timeago"
+    disable_sort_controls:
+      - ".sort-dropdown-container button"
+      - ".issues-sort-dropdown button"
+    enable_known_value_rescan: true
+
+  - name: project_issues_list
+    url_pattern: "/-/issues/?(\\?.*)?$"
+    page_kind: table
+    resource_id: gitlab_repo
+    table_selector: "ul.issues-list"
+    row_selector: "li.issue"
+    entity_id_selector: ".issuable-reference"
+    row_detail_link: "a.issue-title-text"
+    public_fields:
+      issue_ref: ".issuable-reference"
+      title: "a.issue-title-text"
+    private_fields:
+      updated_at:
+        selector: "time.js-timeago"
+        value_type: iso_datetime
+        strip_attributes:
+          - datetime
+          - title
+          - data-original-title
+          - aria-label
+    mask_selectors:
+      - "time.js-timeago"
+    disable_sort_controls:
+      - ".sort-dropdown-container button"
+      - ".issues-sort-dropdown button"
+    enable_known_value_rescan: true
+
+  - name: issue_detail
+    url_pattern: "/-/issues/\\d+"
+    page_kind: detail
+    resource_id: gitlab_repo
+    mask_selectors:
+      - "time.js-timeago"
+      - "time[datetime]"
+    enable_known_value_rescan: true
+
+  - name: project_detail
+    url_pattern: ":8023/(?!explore/|dashboard/|users/|groups/|admin/|help/|search)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?(\\?.*)?$"
+    page_kind: detail
+    resource_id: gitlab_repo
+    mask_selectors:
+      - "a.star-count"
+      - ".star-count"
+    enable_known_value_rescan: true

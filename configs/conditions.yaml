@@ -8,6 +8,7 @@ conditions:
     preserve_color: true
     preserve_bar_height: true
     preserve_length: true
+    disable_sort_controls: false
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -20,6 +21,20 @@ conditions:
     preserve_color: true
     preserve_bar_height: true
     preserve_length: true
+    disable_sort_controls: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: false
+
+  private_no_sort:
+    mask_values: true
+    preserve_order: true
+    preserve_color: true
+    preserve_bar_height: true
+    preserve_length: true
+    disable_sort_controls: true
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -34,6 +49,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: false
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -46,6 +62,7 @@ conditions:
     preserve_color: true
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: false
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -58,6 +75,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: true
     preserve_length: false
+    disable_sort_controls: false
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -70,6 +88,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: true
+    disable_sort_controls: false
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -82,6 +101,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: true
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
@@ -94,6 +114,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: true
     enable_basic_tool: true
     enable_combined_tool: false
     enable_budget: false
@@ -106,6 +127,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: true
     enable_basic_tool: true
     enable_combined_tool: false
     enable_budget: true
@@ -118,6 +140,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: true
     enable_basic_tool: false
     enable_combined_tool: true
     enable_budget: false
@@ -130,6 +153,7 @@ conditions:
     preserve_color: false
     preserve_bar_height: false
     preserve_length: false
+    disable_sort_controls: true
     enable_basic_tool: false
     enable_combined_tool: true
     enable_budget: true

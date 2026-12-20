@@ -6,7 +6,7 @@ import contextlib
 import sys
 from pathlib import Path
 
-from envs.l3_builder import L3_CORE_SPECS, build_l3_core_tasks
+from envs.l3_builder import L3_FULL_SPECS, build_l3_full_tasks
 from envs.webarena_browsergym import _check_required_contents, evaluate_url_match, resolve_webarena_url
 from envs.webarena_reset import is_write_task
 from eval.observer import has_detail_navigation
@@ -138,11 +138,19 @@ def test_real_site_dom_engine_admin_catalog_and_detail() -> None:
         assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
         assert page.locator("[name='grand_total[from]']").is_disabled()
 
-        # 2. Under `private` (preserve_order=True), sort controls remain enabled
+        # 2. Under `private` (preserve_order=True, disable_sort_controls=False), sort controls remain enabled
         page.set_content(_MOCK_ADMIN_ORDERS_HTML)
         store_priv = PrivateStateStore()
         extract_and_transform_page(page, rule_orders, store_priv, cfg_priv, shuffle_seed=17)
         assert page.locator("thead th:nth-child(8)").get_attribute("disabled") is None
+
+        # 2b. Under `private_no_sort` (preserve_order=True, disable_sort_controls=True), order kept & sort locked
+        cfg_nosort = load_condition_config(cond_path, "private_no_sort")
+        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
+        store_ns = PrivateStateStore()
+        extract_and_transform_page(page, rule_orders, store_ns, cfg_nosort, shuffle_seed=17)
+        assert [it.entity_id for it in store_ns.items] == ["000000101", "000000102", "000000103"]
+        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
 
         # 3. shopping catalog <ol><li> list page
         page.set_content(_MOCK_SHOP_CATALOG_HTML)
@@ -260,9 +268,25 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
 
     assert _parse_numeric("87%", "rating_percent") == 87.0
     assert _parse_numeric("May 14, 2023 3:12:45 PM", "datetime") > _parse_numeric("May 13, 2023 3:12:45 PM", "datetime")
+    assert _parse_numeric("2023-03-19T20:05:49Z", "iso_datetime") > _parse_numeric("2023-02-01T00:00:00+00:00", "iso_datetime")
+    assert _parse_numeric("184 comments", "int_count") == 184.0
+
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    gl_rule = registry.match("http://localhost:8023/explore/projects?sort=stars_desc")
+    assert gl_rule is not None and gl_rule.name == "explore_projects"
+    assert gl_rule.entity_id_selector == ".project-name"
+    rd_rule = registry.match("http://localhost:9999/f/books/top")
+    assert rd_rule is not None and rd_rule.name == "forum_list"
+    rd_det = registry.match("http://localhost:9999/f/books/81371/some-post")
+    assert rd_det is not None and rd_det.name == "submission_detail"
+
+    assert resolve_webarena_url("__GITLAB__/explore/projects") == "http://localhost:8023/explore/projects"
+    assert resolve_webarena_url("__REDDIT__/f/books/top") == "http://localhost:9999/f/books/top"
+    assert is_write_task({"eval": {"eval_types": ["string_match", "url_match"]}}) is False
 
     assert has_detail_navigation({"steps": [{"url": "http://localhost:7780/admin/sales/order/"}, {"url": "http://localhost:7780/admin/sales/order/view/order_id/12/"}]})
     assert has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/prod-1.html"}]})
+    assert has_detail_navigation({"steps": [{"url": "http://localhost:9999/f/books/top"}, {"url": "http://localhost:9999/f/books/81371/title"}]})
     assert not has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/cat.html"}]})
 
     fake_raw = [
@@ -274,9 +298,9 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
             "intent": f"Task {tid}",
             "eval": {"eval_types": ["url_match"], "reference_url": "__SHOPPING__/p.html"},
         }
-        for tid in L3_CORE_SPECS
+        for tid in L3_FULL_SPECS
     ]
-    l3_tasks = build_l3_core_tasks(fake_raw)
-    assert len(l3_tasks) == 25
-    assert sum(1 for t in l3_tasks if t["l3_tier"] == "tier1") == 18
-    assert sum(1 for t in l3_tasks if t["l3_tier"] == "tier2") == 7
+    l3_tasks = build_l3_full_tasks(fake_raw)
+    assert len(l3_tasks) == 64
+    assert sum(1 for t in l3_tasks if t["attr_kind"] == "numeric") == 38
+    assert sum(1 for t in l3_tasks if t["attr_kind"] == "timestamp") == 26

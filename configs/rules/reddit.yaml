@@ -1,0 +1,58 @@
+# Site-level DOM annotation rules for WebArena Reddit / Postmill (:9999).
+# All selectors verified against live container DOM on cocoa (:9999).
+site: reddit
+rules:
+  - name: forum_list
+    url_pattern: "/f/[^/]+(/(?:hot|new|active|top|controversial))?/?(\\?.*)?$"
+    page_kind: table
+    resource_id: reddit_forum
+    table_selector: "main"
+    row_selector: "article.submission"
+    entity_id_selector: "a.submission__link"
+    row_detail_link: ".submission__nav a"
+    public_fields:
+      title: "a.submission__link"
+      submitter: ".submission__submitter"
+    private_fields:
+      votes:
+        selector: ".vote__net-score"
+        value_type: int_count
+        strip_attributes:
+          - data-vote-score-value
+          - title
+          - aria-label
+      post_time:
+        selector: "time.submission__timestamp"
+        value_type: iso_datetime
+        strip_attributes:
+          - datetime
+          - title
+          - aria-label
+      comment_count:
+        selector: ".submission__nav a strong"
+        value_type: int_count
+        strip_attributes:
+          - data-comment-count
+          - title
+          - aria-label
+    mask_selectors:
+      - ".vote__net-score"
+      - "time.submission__timestamp"
+      - ".submission__new-comments"
+    disable_sort_controls:
+      - "a.menu-item[href*='/top']"
+      - "a.menu-item[href*='/new']"
+      - "a.menu-item[href*='/hot']"
+      - "a.menu-item[href*='/active']"
+      - "a.menu-item[href*='/controversial']"
+    enable_known_value_rescan: true
+
+  - name: submission_detail
+    url_pattern: "/f/[^/]+/\\d+(/.*)?$"
+    page_kind: detail
+    resource_id: reddit_forum
+    mask_selectors:
+      - ".vote__net-score"
+      - "time.submission__timestamp"
+      - ".submission__new-comments"
+    enable_known_value_rescan: true

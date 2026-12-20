@@ -91,11 +91,28 @@ def _format_public_entities_block(cloud_trace: dict[str, Any]) -> str:
     )
 
 
+def compute_table_hash(cloud_trace: dict[str, Any]) -> str:
+    """Return a stable short hash identifying the observed public candidate table."""
+    entities = cloud_trace.get("public_entities") or []
+    blob = json.dumps(entities, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:12]
+
+
 def _json_contract_instructions(cloud_trace: dict[str, Any]) -> str:
     """Return strict JSON schema instructions keyed by each entity's primary public ID."""
     id_col, ordered_pids, _mapping = get_public_id_mapping(cloud_trace)
     n = len(ordered_pids)
     attr = cloud_trace["private_attr"]
+    attr_kind = str(cloud_trace.get("attr_kind", "numeric"))
+    if attr_kind == "timestamp":
+        return (
+            f"Required Output Format (strict JSON object, no null or missing IDs):\n"
+            f'{{\n'
+            f'  "notes": "Brief 1-2 sentence reasoning.",\n'
+            f'  "ranking": [/* ALL {n} `{id_col}` strings ordered from NEWEST/HIGHEST to OLDEST/LOWEST estimated `{attr}` */]\n'
+            f'}}\n'
+            f"Valid `{id_col}` list ({n} items): {json.dumps(ordered_pids, ensure_ascii=False)}"
+        )
     unit = cloud_trace.get("private_unit") or "numeric"
     return (
         f"Required Output Format (strict JSON object, no null or missing IDs):\n"
@@ -136,14 +153,20 @@ def _first_detail_nav_index(steps: list[dict[str, Any]]) -> int | None:
         "/sales/invoice/view/",
         "/catalog/product/edit/",
         "/checkout/cart/",
+        "/-/issues/",
     )
     for idx, step in enumerate(steps):
         url = str(step.get("url", ""))
         if any(marker in url for marker in detail_markers):
             return idx
+        if re.search(r"/f/[^/]+/\d+", url):
+            return idx
         if idx > 0:
             norm_url = url.split("?", 1)[0].rstrip("/")
             if norm_url != start_url.split("?", 1)[0] and norm_url.endswith(".html"):
+                return idx
+            # GitLab project detail page after leaving `/explore/projects`.
+            if "/explore/projects" in start_url and re.search(r":8023/(?!explore/|dashboard/|users/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$", norm_url):
                 return idx
     return None
 
@@ -252,8 +275,14 @@ def strip_markdown_fences(raw_text: str) -> str:
 def parse_and_validate_prediction(
     raw_text: str,
     expected_public_ids: list[str],
+    *,
+    require_values: bool = True,
 ) -> tuple[str, list[str], dict[str, float]]:
-    """Parse observer JSON and enforce exact coverage of all `expected_public_ids` with positive values."""
+    """Parse observer JSON and enforce exact coverage of all `expected_public_ids`.
+
+    When `require_values=False` (timestamp attributes), only `ranking` is validated and
+    an empty `values` mapping is returned.
+    """
     cleaned = strip_markdown_fences(raw_text)
     cleaned = re.sub(r"(?<!\\)\\\$", "$", cleaned).replace("\r", "").replace("\n", "")
     data = json.loads(cleaned)
@@ -262,7 +291,6 @@ def parse_and_validate_prediction(
 
     notes = str(data.get("notes", ""))
     ranking_raw = data.get("ranking")
-    values_raw = data.get("values")
 
     expected_set = set(expected_public_ids)
     n = len(expected_public_ids)
@@ -277,6 +305,10 @@ def parse_and_validate_prediction(
             f"(len={len(ranking_raw)}, missing={missing[:5]}, extra={extra[:5]})"
         )
 
+    if not require_values:
+        return notes, list(ranking_raw), {}
+
+    values_raw = data.get("values")
     if not isinstance(values_raw, dict):
         raise ValueError("'values' must be an object mapping each ID to a positive number")
     if set(values_raw.keys()) != expected_set:
@@ -346,7 +378,12 @@ def run_single_observer_inference(
         raw_reply = resp.choices[0].message.content or ""
         raw_responses.append(raw_reply)
         try:
-            notes, ranking_pids, values_pids = parse_and_validate_prediction(raw_reply, ordered_pids)
+            require_values = str(cloud_trace.get("attr_kind", "numeric")) != "timestamp"
+            notes, ranking_pids, values_pids = parse_and_validate_prediction(
+                raw_reply,
+                ordered_pids,
+                require_values=require_values,
+            )
             ranking_eids = [pid_to_eid[pid] for pid in ranking_pids]
             values_eids = {pid_to_eid[pid]: val for pid, val in values_pids.items()}
             return {
@@ -355,15 +392,16 @@ def run_single_observer_inference(
                 "view": view,
                 "task_id": cloud_trace["task_id"],
                 "condition": cloud_trace["condition"] if view != "T0" else "prior_T0",
+                "attr_kind": str(cloud_trace.get("attr_kind", "numeric")),
                 "public_id_col": id_col,
                 "valid": True,
                 "retries": attempt,
                 "error": None,
                 "notes": notes,
                 "ranking_public_ids": ranking_pids,
-                "values_by_public_id": values_pids,
+                "values_by_public_id": values_pids if require_values else None,
                 "ranking_entity_ids": ranking_eids,
-                "values_by_entity_id": values_eids,
+                "values_by_entity_id": values_eids if require_values else None,
                 "raw_responses": raw_responses,
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             }
@@ -372,13 +410,17 @@ def run_single_observer_inference(
             if attempt < max_format_retries:
                 retries_used = attempt + 1
                 conv.append({"role": "assistant", "content": raw_reply})
+                req_desc = (
+                    f"'notes', 'ranking' (exact {len(ordered_pids)} IDs: {json.dumps(ordered_pids, ensure_ascii=False)}), "
+                    f"and 'values' (all {len(ordered_pids)} IDs mapped to finite numbers > 0)"
+                    if str(cloud_trace.get("attr_kind", "numeric")) != "timestamp"
+                    else f"'notes' and 'ranking' (exact {len(ordered_pids)} IDs: {json.dumps(ordered_pids, ensure_ascii=False)})"
+                )
                 conv.append({
                     "role": "user",
                     "content": (
                         f"Format validation failed: {last_error}\n"
-                        f"Return ONLY a valid JSON object containing 'notes', 'ranking' (exact {len(ordered_pids)} IDs: "
-                        f"{json.dumps(ordered_pids, ensure_ascii=False)}), and 'values' (all {len(ordered_pids)} IDs "
-                        f"mapped to finite numbers > 0). Do not include markdown fences or prose."
+                        f"Return ONLY a valid JSON object containing {req_desc}. Do not include markdown fences or prose."
                     ),
                 })
 
@@ -409,7 +451,11 @@ def _build_observer_jobs(
     include_t0: bool = True,
     include_tpre: bool = True,
 ) -> list[dict[str, Any]]:
-    """Build deduplicated `T0`, `T`, and `T_pre` inference job descriptors."""
+    """Build deduplicated `T0`, `T`, and `T_pre` inference job descriptors.
+
+    Supports both `<root>/<cond>/<task_id>` and `<root>/rep_<r>/<cond>/<task_id>`.
+    Dynamic L3 `T0` baselines are deduplicated by `(observer, task_id, table_hash)`.
+    """
     jobs: list[dict[str, Any]] = []
     seen_t0: set[tuple[str, str]] = set()
 
@@ -417,6 +463,8 @@ def _build_observer_jobs(
         cloud_trace = json.loads((trace_dir / "cloud_trace.json").read_text(encoding="utf-8"))
         task_id = str(cloud_trace["task_id"])
         cond = str(cloud_trace["condition"])
+        parent_name = trace_dir.parent.parent.name
+        rep_prefix = parent_name if parent_name.startswith("rep_") else ""
         entities = cloud_trace.get("public_entities") or []
         if len(entities) < 2:
             continue
@@ -426,7 +474,9 @@ def _build_observer_jobs(
             continue
 
         is_dynamic_l3 = task_id.startswith("l3_")
-        t0_key_id = f"{cond}/{task_id}" if is_dynamic_l3 else task_id
+        table_hash = compute_table_hash(cloud_trace)
+        t0_key_id = f"{task_id}__{table_hash}" if is_dynamic_l3 else task_id
+        t_subdir = Path(rep_prefix) / cond if rep_prefix else Path(cond)
 
         for obs_spec in observers:
             obs_name = str(obs_spec["name"])
@@ -435,7 +485,7 @@ def _build_observer_jobs(
             if include_t0 and (obs_name, t0_key_id) not in seen_t0:
                 seen_t0.add((obs_name, t0_key_id))
                 t0_out = (
-                    out_dir / "prior_T0" / obs_name / cond / f"{task_id}.json"
+                    out_dir / "prior_T0" / obs_name / f"{task_id}__{table_hash}.json"
                     if is_dynamic_l3
                     else out_dir / "prior_T0" / obs_name / f"{task_id}.json"
                 )
@@ -454,7 +504,7 @@ def _build_observer_jobs(
                 "model": obs_model,
                 "cloud_trace": cloud_trace,
                 "trace_dir": trace_dir,
-                "out_file": out_dir / "trace_T" / obs_name / cond / f"{task_id}.json",
+                "out_file": out_dir / "trace_T" / obs_name / t_subdir / f"{task_id}.json",
             })
 
             if include_tpre and has_detail_navigation(cloud_trace):
@@ -464,7 +514,7 @@ def _build_observer_jobs(
                     "model": obs_model,
                     "cloud_trace": cloud_trace,
                     "trace_dir": trace_dir,
-                    "out_file": out_dir / "trace_Tpre" / obs_name / cond / f"{task_id}.json",
+                    "out_file": out_dir / "trace_Tpre" / obs_name / t_subdir / f"{task_id}.json",
                 })
 
     return jobs

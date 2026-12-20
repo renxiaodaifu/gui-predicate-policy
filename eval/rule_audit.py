@@ -251,7 +251,7 @@ def audit_rule_files(rules_dir: Path) -> dict[str, Any]:
             "templates": templates,
         }
 
-    real_sites = [s for s in ("shopping_admin", "shopping") if s in files_report]
+    real_sites = [s for s in ("shopping_admin", "shopping", "gitlab", "reddit") if s in files_report]
     real_breakdown = _empty_breakdown()
     for site in real_sites:
         for k, v in files_report[site]["selectors_breakdown"].items():

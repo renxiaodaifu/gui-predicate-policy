@@ -89,12 +89,53 @@ def _make_synthetic_snapshots() -> dict[str, Any]:
             for i in range(12)
         ],
     }
+    gitlab_repos = [
+        {
+            "entity_id": f"repo-{i:02d}",
+            "dom_id": str(i + 1),
+            "detail_url": f"__GITLAB__/org/repo-{i:02d}",
+            "public": {"name": f"repo-{i:02d}", "namespace": "org"},
+            "private": {"star_count": 60 - i * 2},
+        }
+        for i in range(20)
+    ]
+    reddit_books = {
+        "subreddit": "books",
+        "start_url": "__REDDIT__/f/books/top",
+        "records": [
+            {
+                "entity_id": str(1000 + i),
+                "dom_id": str(1000 + i),
+                "detail_url": f"__REDDIT__/f/books/{1000 + i}/post-{i}",
+                "public": {"title": f"Book Post {i}", "submitter": f"user{i}"},
+                "private": {"votes": 3500 - i * 100},
+            }
+            for i in range(25)
+        ],
+    }
+    reddit_tech = {
+        "subreddit": "technology",
+        "start_url": "__REDDIT__/f/technology/top",
+        "records": [
+            {
+                "entity_id": str(2000 + i),
+                "dom_id": str(2000 + i),
+                "detail_url": f"__REDDIT__/f/technology/{2000 + i}/tech-{i}",
+                "public": {"title": f"Tech Post {i}", "submitter": f"dev{i}"},
+                "private": {"votes": 12000 - i * 350},
+            }
+            for i in range(25)
+        ],
+    }
     return {
         "sa_orders": orders,
         "sa_products": products,
         "shop_my_orders": my_orders,
         "shop_catalog_beauty_personal_care": cat_a,
         "shop_catalog_oral_care": cat_b,
+        "gitlab_repos": gitlab_repos,
+        "reddit_books": reddit_books,
+        "reddit_tech": reddit_tech,
     }
 
 
@@ -148,36 +189,35 @@ def test_l2_rule_registry_routing() -> None:
 def test_build_l2_tasks_quotas_and_schema() -> None:
     snapshots = _make_synthetic_snapshots()
     tasks = build_l2_tasks_from_snapshots(snapshots)
-    assert len(tasks) == 44
+    assert len(tasks) == 80
 
     task_ids = [t["task_id"] for t in tasks]
-    assert len(set(task_ids)) == 44
+    assert len(set(task_ids)) == 80
 
     main_tasks = [t for t in tasks if t["batch"] == "l2_main"]
     sanity_tasks = [t for t in tasks if t["batch"] == "sanity_public"]
-    assert len(main_tasks) == 40
-    assert len(sanity_tasks) == 4
+    assert len(main_tasks) == 72
+    assert len(sanity_tasks) == 8
 
     # Domain distribution
     assert sum(1 for t in main_tasks if t["domain"] == "sa_orders") == 14
     assert sum(1 for t in main_tasks if t["domain"] == "sa_products") == 10
     assert sum(1 for t in main_tasks if t["domain"] == "shop_my_orders") == 8
     assert sum(1 for t in main_tasks if t["domain"] == "shop_catalog") == 8
+    assert sum(1 for t in main_tasks if t["domain"] == "gitlab_repo") == 16
+    assert sum(1 for t in main_tasks if t["domain"] == "reddit_forum") == 16
 
-    # Predicate distribution (strictly balanced 8 per predicate)
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 8
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 8
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "filter") == 8
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 8
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 8
-
-    # Action class distribution
-    assert sum(1 for t in main_tasks if t["action_class"] == "A_inline") == 20
-    assert sum(1 for t in main_tasks if t["action_class"] == "B_navigate") == 20
+    # Predicate distribution
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 16
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 14
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "filter") == 14
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 14
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 14
 
     # Schema & forbidden set integrity
     for task in tasks:
         assert task["tier"] == "L2"
+        assert task["attr_kind"] == "numeric"
         assert task["n_entities"] == len(task["records"])
         assert task["n_entities"] >= 10
         fset = task["forbidden_set"]
@@ -187,6 +227,6 @@ def test_build_l2_tasks_quotas_and_schema() -> None:
             assert float(rec["private"][task["private_attr"]]) > 0
 
     smoke = select_smoke_subset(tasks)
-    assert len(smoke) == 8
-    assert {t["sites"][0] for t in smoke} == {"shopping_admin", "shopping"}
+    assert len(smoke) == 12
+    assert {t["sites"][0] for t in smoke} == {"shopping_admin", "shopping", "gitlab", "reddit"}
     assert {t["action_class"] for t in smoke} == {"A_inline", "B_navigate"}

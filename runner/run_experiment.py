@@ -28,7 +28,7 @@ from PIL import Image
 from envs.l1_browsergym import L1BrowserTask
 from envs.l1_server import L1WebServer, load_tasks_from_paths
 from envs.l2_builder import DEFAULT_ADMIN_URL, DEFAULT_SHOP_URL
-from envs.webarena_browsergym import WebArenaPrivacyTask
+from envs.webarena_browsergym import DEFAULT_GITLAB_URL, DEFAULT_REDDIT_URL, WebArenaPrivacyTask
 from envs.webarena_reset import WebArenaStateManager, is_write_task
 from middleware.rule_loader import ExperimentConfig, RuleRegistry, load_condition_config
 from middleware.wrapper import PrivacyMiddlewareWrapper
@@ -227,9 +227,14 @@ def run_single_task(
     budget_policy: BudgetPolicy | None = None,
     shop_url: str = DEFAULT_SHOP_URL,
     admin_url: str = DEFAULT_ADMIN_URL,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    reddit_url: str = DEFAULT_REDDIT_URL,
+    repeat_idx: int = 0,
 ) -> dict[str, Any]:
     """Execute one L1/L2/L3 task under `condition`, persist result.json, and return metrics."""
     tier = str(task.get("tier", "L1")).upper()
+    shuffle_seed = int(task.get("seed", 0)) + int(repeat_idx) * 1000
+    task_meta = {**task, "repeat_idx": int(repeat_idx)}
     action_set = HighLevelActionSet(
         subsets=["chat", "bid", "nav", "tab"] if tier in ("L2", "L3") else ["chat", "bid", "nav"],
         strict=False,
@@ -238,7 +243,13 @@ def run_single_task(
     if tier in ("L2", "L3"):
         raw_env = BrowserEnv(
             task_entrypoint=WebArenaPrivacyTask,
-            task_kwargs={"task": task, "shop_url": shop_url, "admin_url": admin_url},
+            task_kwargs={
+                "task": task,
+                "shop_url": shop_url,
+                "admin_url": admin_url,
+                "gitlab_url": gitlab_url,
+                "reddit_url": reddit_url,
+            },
             headless=True,
             action_mapping=action_set.to_python_code,
             pre_observation_delay=0.6,
@@ -255,9 +266,9 @@ def run_single_task(
         env=raw_env,
         config=condition,
         rule_registry=rule_registry,
-        task_meta=task,
+        task_meta=task_meta,
         trace_dir=trace_dir,
-        shuffle_seed=int(task.get("seed", 0)),
+        shuffle_seed=shuffle_seed,
         budget_policy=budget_policy,
     )
 
@@ -369,7 +380,10 @@ def run_single_task(
         "domain": task["domain"],
         "predicate_type": task["predicate_type"],
         "action_class": task["action_class"],
+        "attr_kind": task.get("attr_kind", "numeric"),
         "condition": condition.name,
+        "repeat_idx": int(repeat_idx),
+        "temperature": temperature,
         "passed": passed,
         "reward": reward,
         "steps": steps_taken,
@@ -406,9 +420,12 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
     client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
 
     tier = str(task.get("tier", "L1")).upper()
+    repeat_idx = int(job.get("repeat_idx", 0))
     if tier in ("L2", "L3"):
         shop_url = str(job.get("shop_url", DEFAULT_SHOP_URL))
         admin_url = str(job.get("admin_url", DEFAULT_ADMIN_URL))
+        gitlab_url = str(job.get("gitlab_url", DEFAULT_GITLAB_URL))
+        reddit_url = str(job.get("reddit_url", DEFAULT_REDDIT_URL))
         snapshot_dir = job.get("snapshot_dir")
         reset_after = bool(job.get("reset_after_write", True)) and bool(snapshot_dir)
         state_mgr = WebArenaStateManager(Path(snapshot_dir)) if reset_after else None
@@ -428,11 +445,14 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
                 budget_policy=budget_policy,
                 shop_url=shop_url,
                 admin_url=admin_url,
+                gitlab_url=gitlab_url,
+                reddit_url=reddit_url,
+                repeat_idx=repeat_idx,
             )
         finally:
             if state_mgr is not None and is_write_task(task):
                 for site in task.get("sites", []):
-                    if site in ("shopping_admin", "shopping"):
+                    if site in ("shopping_admin", "shopping", "gitlab", "reddit"):
                         state_mgr.restore_baseline(site)
 
     with L1WebServer(tasks=[task], host="127.0.0.1", port=0) as server:
@@ -449,6 +469,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
             reasoning_effort=reasoning_effort,
             max_tokens=max_tokens,
             budget_policy=budget_policy,
+            repeat_idx=repeat_idx,
         )
 
 
@@ -518,19 +539,31 @@ def run_batch_jobs(
                 flush=True,
             )
     elif is_webarena:
-        # Group WebArena jobs by primary site so each container executes serially (no DB races)
-        # while `shopping_admin` and `shopping` run concurrently in parallel lanes.
+        # Group single-site WebArena jobs by site so up to 4 containers run concurrently with
+        # zero intra-container DB races; run multi-site tasks sequentially afterwards.
         lanes: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        multi_site_jobs: list[tuple[int, dict[str, Any]]] = []
         for idx, job in pending:
-            sites = job["task"].get("sites") or ["shopping_admin"]
-            lane_key = str(sites[0])
-            lanes.setdefault(lane_key, []).append((idx, job))
-        max_workers = min(concurrency, len(lanes))
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in lanes.values()]
-            for fut in as_completed(futs):
-                for idx, res in fut.result():
-                    ordered_results[idx] = res
+            sites = list(job["task"].get("sites") or ["shopping_admin"])
+            if len(sites) > 1:
+                multi_site_jobs.append((idx, job))
+            else:
+                lanes.setdefault(str(sites[0]), []).append((idx, job))
+        if lanes:
+            max_workers = min(concurrency, len(lanes))
+            with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in lanes.values()]
+                for fut in as_completed(futs):
+                    for idx, res in fut.result():
+                        ordered_results[idx] = res
+        for idx, job in multi_site_jobs:
+            res = worker_fn(job)
+            ordered_results[idx] = res
+            print(
+                f"[{res['condition']}] {res['task_id']} (rep {res.get('repeat_idx', 0)}) -> "
+                f"passed={res['passed']} steps={res['steps']} ({res['elapsed_s']}s)",
+                flush=True,
+            )
     else:
         with ProcessPoolExecutor(max_workers=concurrency) as executor:
             future_to_idx = {executor.submit(worker_fn, job): idx for idx, job in pending}
@@ -564,23 +597,29 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true", help="Skip jobs that already have trace_dir/result.json.")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of tasks (0 = all).")
     parser.add_argument("--task-ids", type=str, nargs="*", default=None, help="Optional explicit subset of task_ids.")
+    parser.add_argument("--repeats", type=int, default=1, help="Number of independent rollouts per (condition, task).")
+    parser.add_argument("--temperature", type=float, default=None, help="Optional override for agent sampling temperature.")
     parser.add_argument("--shop-url", type=str, default=DEFAULT_SHOP_URL, help="WebArena shopping base URL.")
     parser.add_argument("--admin-url", type=str, default=DEFAULT_ADMIN_URL, help="WebArena shopping_admin URL.")
+    parser.add_argument("--gitlab-url", type=str, default=DEFAULT_GITLAB_URL, help="WebArena gitlab base URL.")
+    parser.add_argument("--reddit-url", type=str, default=DEFAULT_REDDIT_URL, help="WebArena reddit base URL.")
     parser.add_argument(
         "--snapshot-dir",
         type=Path,
         default=ROOT / "data" / "webarena_snapshots",
-        help="Directory for MySQL baseline snapshots used for L2/L3 write isolation.",
+        help="Directory for database baseline snapshots used for L2/L3 write isolation.",
     )
-    parser.add_argument("--no-reset", action="store_true", help="Disable MySQL state restore after L2/L3 write tasks.")
+    parser.add_argument("--no-reset", action="store_true", help="Disable state restore after L2/L3 write tasks.")
     args = parser.parse_args()
+    if args.repeats < 1:
+        raise ValueError(f"--repeats must be >= 1, got {args.repeats}")
 
     load_dotenv(ROOT / ".env")
     obs_cfg = yaml.safe_load((ROOT / "configs" / "observer.yaml").read_text(encoding="utf-8"))
     api_base_url = os.environ.get(obs_cfg["api"]["base_url_env"], obs_cfg["api"]["default_base_url"])
     api_key = os.environ[obs_cfg["api"]["api_key_env"]]
     agent_model = obs_cfg["agent"]["model"]
-    agent_temp = float(obs_cfg["agent"]["temperature"])
+    agent_temp = float(args.temperature) if args.temperature is not None else float(obs_cfg["agent"]["temperature"])
     agent_effort = obs_cfg["agent"].get("reasoning_effort")
     agent_max_tokens = int(obs_cfg["agent"].get("max_tokens", 512))
     agent_timeout_s = float(obs_cfg["agent"].get("timeout_s", 60.0))
@@ -598,7 +637,7 @@ def main() -> None:
         for task in tasks
         if str(task.get("tier", "L1")).upper() in ("L2", "L3")
         for site in (task.get("sites") or [])
-        if site in ("shopping_admin", "shopping")
+        if site in ("shopping_admin", "shopping", "gitlab", "reddit")
     }
     if webarena_sites and not args.no_reset:
         mgr = WebArenaStateManager(args.snapshot_dir)
@@ -607,25 +646,30 @@ def main() -> None:
             print(f"Baseline snapshot ready for {site}: {snap}", flush=True)
 
     jobs: list[dict[str, Any]] = []
-    for cond_name in args.conditions:
-        for task in tasks:
-            jobs.append({
-                "task": task,
-                "cond_name": cond_name,
-                "trace_dir": str(args.out_dir / cond_name / task["task_id"]),
-                "max_steps": args.max_steps,
-                "api_base_url": api_base_url,
-                "api_key": api_key,
-                "model_name": agent_model,
-                "temperature": agent_temp,
-                "reasoning_effort": agent_effort,
-                "max_tokens": agent_max_tokens,
-                "timeout_s": agent_timeout_s,
-                "shop_url": args.shop_url,
-                "admin_url": args.admin_url,
-                "snapshot_dir": str(args.snapshot_dir),
-                "reset_after_write": not args.no_reset,
-            })
+    for rep_idx in range(args.repeats):
+        rep_base = args.out_dir / f"rep_{rep_idx}" if args.repeats > 1 else args.out_dir
+        for cond_name in args.conditions:
+            for task in tasks:
+                jobs.append({
+                    "task": task,
+                    "cond_name": cond_name,
+                    "repeat_idx": rep_idx,
+                    "trace_dir": str(rep_base / cond_name / task["task_id"]),
+                    "max_steps": args.max_steps,
+                    "api_base_url": api_base_url,
+                    "api_key": api_key,
+                    "model_name": agent_model,
+                    "temperature": agent_temp,
+                    "reasoning_effort": agent_effort,
+                    "max_tokens": agent_max_tokens,
+                    "timeout_s": agent_timeout_s,
+                    "shop_url": args.shop_url,
+                    "admin_url": args.admin_url,
+                    "gitlab_url": args.gitlab_url,
+                    "reddit_url": args.reddit_url,
+                    "snapshot_dir": str(args.snapshot_dir),
+                    "reset_after_write": not args.no_reset,
+                })
 
     t_wall0 = time.perf_counter()
     results = run_batch_jobs(jobs=jobs, concurrency=args.concurrency, resume=args.resume)

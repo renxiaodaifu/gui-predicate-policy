@@ -45,9 +45,19 @@ class PrivateStateStore:
         for item in items:
             for raw_str in item.private_raw_strings.values():
                 cleaned = raw_str.strip()
-                if cleaned:
-                    self.known_private_strings.add(cleaned)
+                # Skip tiny bare integers/relative tokens (e.g., "1", "8", "55", "4 years ago")
+                # to prevent rescan from corrupting unrelated UI numbers or timestamps.
+                if not cleaned:
+                    continue
+                if cleaned.isdigit() and len(cleaned) < 4:
+                    continue
+                if cleaned.lower().endswith(("ago", "comments", "comment")):
+                    continue
+                self.known_private_strings.add(cleaned)
             for num_val in item.private_values.values():
+                # Skip unix timestamps (large floats) from currency rescan variants.
+                if num_val > 1e8:
+                    continue
                 self.known_private_strings.add(f"{num_val:.2f}")
                 self.known_private_strings.add(f"${num_val:.2f}")
                 self.known_private_strings.add(f"{num_val:,.2f}")
