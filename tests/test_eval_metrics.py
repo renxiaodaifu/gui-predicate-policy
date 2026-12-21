@@ -316,3 +316,31 @@ def test_per_observer_reasoning_effort_override(tmp_path: Path, monkeypatch: pyt
         concurrency=1,
     )
     assert captured == {"claude": "none", "gpt": None, "default_obs": "none"}
+
+
+def test_sample_one_repeat_per_task_aligns_across_conditions(tmp_path: Path) -> None:
+    """Verify deterministic sampling picks one repeat_idx per task shared across all conditions."""
+    from eval.task_metrics import discover_trace_dirs, parse_trace_location, sample_one_repeat_per_task
+
+    for rep in (0, 1, 2):
+        for cond in ("private", "private_combined_tool_budget"):
+            for tid in ("t1", "t2", "t3"):
+                d = tmp_path / f"rep_{rep}" / cond / tid
+                d.mkdir(parents=True)
+                (d / "cloud_trace.json").write_text("{}", encoding="utf-8")
+
+    all_dirs = discover_trace_dirs([tmp_path])
+    assert len(all_dirs) == 18
+
+    sampled_1 = sample_one_repeat_per_task(all_dirs, seed=1234)
+    sampled_2 = sample_one_repeat_per_task(all_dirs, seed=1234)
+    assert sampled_1 == sampled_2
+    assert len(sampled_1) == 6  # 1/3 of 18
+
+    by_task_cond: dict[str, dict[str, int]] = {}
+    for td in sampled_1:
+        rep, cond, tid = parse_trace_location(td)
+        by_task_cond.setdefault(tid, {})[cond] = rep
+    assert set(by_task_cond.keys()) == {"t1", "t2", "t3"}
+    for tid, cond_map in by_task_cond.items():
+        assert len(set(cond_map.values())) == 1, f"Mismatched repeat for {tid}: {cond_map}"

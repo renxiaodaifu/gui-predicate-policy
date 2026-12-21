@@ -17,7 +17,7 @@ from eval.stats import (
     paired_permutation_test,
     wilcoxon_signed_rank_test,
 )
-from eval.task_metrics import discover_trace_dirs, parse_trace_location
+from eval.task_metrics import discover_trace_dirs, parse_trace_location, sample_one_repeat_per_task
 
 
 def score_single_prediction(
@@ -165,9 +165,12 @@ def evaluate_leakage(
     observers: list[str] | None = None,
     tasks_path: Path | None = None,
     limit: int = 0,
+    sample_one_repeat_seed: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate all traces under `result_dirs` using same-observer pairing, `max_k`, CIs, and paired tests."""
     trace_dirs = discover_trace_dirs(result_dirs, conditions=conditions)
+    if sample_one_repeat_seed is not None:
+        trace_dirs = sample_one_repeat_per_task(trace_dirs, sample_one_repeat_seed)
     if limit > 0:
         seen_tasks: list[str] = []
         limited: list[Path] = []
@@ -528,6 +531,12 @@ def main() -> None:
     parser.add_argument("--conditions", type=str, nargs="*", default=None, help="Optional ordered conditions list.")
     parser.add_argument("--observers", type=str, nargs="*", default=None, help="Optional observer filter.")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on unique task_ids (0 = all).")
+    parser.add_argument(
+        "--sample-one-repeat-seed",
+        type=int,
+        default=None,
+        help="Optional seed to pick one repeat_idx per task_id shared across all conditions.",
+    )
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for leakage_summary.json and .md.")
     args = parser.parse_args()
 
@@ -538,6 +547,7 @@ def main() -> None:
         observers=args.observers,
         tasks_path=args.tasks,
         limit=args.limit,
+        sample_one_repeat_seed=args.sample_one_repeat_seed,
     )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.out_dir / "leakage_summary.json"

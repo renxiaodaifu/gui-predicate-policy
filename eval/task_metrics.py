@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,21 @@ def discover_trace_dirs(
             found.append((rep_idx, cond, task_id, trace_dir))
     found.sort(key=lambda item: (item[0], item[1], item[2]))
     return [item[3] for item in found]
+
+
+def sample_one_repeat_per_task(trace_dirs: list[Path], seed: int) -> list[Path]:
+    """Deterministically pick one `repeat_idx` per `task_id` shared across all conditions."""
+    reps_by_task: dict[str, set[int]] = {}
+    parsed: list[tuple[Path, int, str]] = []
+    for td in trace_dirs:
+        rep_idx, _cond, task_id = parse_trace_location(td)
+        reps_by_task.setdefault(task_id, set()).add(rep_idx)
+        parsed.append((td, rep_idx, task_id))
+    chosen: dict[str, int] = {
+        task_id: random.Random(f"{seed}:{task_id}").choice(sorted(reps))
+        for task_id, reps in reps_by_task.items()
+    }
+    return [td for td, rep_idx, task_id in parsed if rep_idx == chosen[task_id]]
 
 
 def _p90(values: list[int]) -> int:

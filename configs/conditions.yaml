@@ -21,25 +21,25 @@ conditions:
     preserve_color: true
     preserve_bar_height: true
     preserve_length: true
-    disable_sort_controls: false
-    enable_basic_tool: false
-    enable_combined_tool: false
-    enable_budget: false
-    enable_local_llm: false
-    optional: false
-
-  private_no_sort:
-    mask_values: true
-    preserve_order: true
-    preserve_color: true
-    preserve_bar_height: true
-    preserve_length: true
     disable_sort_controls: true
     enable_basic_tool: false
     enable_combined_tool: false
     enable_budget: false
     enable_local_llm: false
     optional: false
+
+  private_with_sort:
+    mask_values: true
+    preserve_order: true
+    preserve_color: true
+    preserve_bar_height: true
+    preserve_length: true
+    disable_sort_controls: false
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: true
 
   # Single-factor rendering ablations on top of masked & neutralized baseline:
   # each preset retains ONLY one rendering feature to isolate its leakage contribution.

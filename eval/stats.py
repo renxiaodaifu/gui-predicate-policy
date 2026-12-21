@@ -16,7 +16,7 @@ DEFAULT_RNG_SEED = 20261220
 KEY_CONDITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("private", "private_combined_tool_budget"),
     ("private_basic_tool_budget", "private_combined_tool_budget"),
-    ("private", "private_no_sort"),
+    ("private", "private_with_sort"),
     ("private_combined_tool", "private_combined_tool_budget"),
 )
 

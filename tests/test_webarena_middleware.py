@@ -138,19 +138,19 @@ def test_real_site_dom_engine_admin_catalog_and_detail() -> None:
         assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
         assert page.locator("[name='grand_total[from]']").is_disabled()
 
-        # 2. Under `private` (preserve_order=True, disable_sort_controls=False), sort controls remain enabled
+        # 2. Under `private` (preserve_order=True, disable_sort_controls=True), order kept & sort locked
         page.set_content(_MOCK_ADMIN_ORDERS_HTML)
         store_priv = PrivateStateStore()
         extract_and_transform_page(page, rule_orders, store_priv, cfg_priv, shuffle_seed=17)
-        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") is None
-
-        # 2b. Under `private_no_sort` (preserve_order=True, disable_sort_controls=True), order kept & sort locked
-        cfg_nosort = load_condition_config(cond_path, "private_no_sort")
-        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
-        store_ns = PrivateStateStore()
-        extract_and_transform_page(page, rule_orders, store_ns, cfg_nosort, shuffle_seed=17)
-        assert [it.entity_id for it in store_ns.items] == ["000000101", "000000102", "000000103"]
+        assert [it.entity_id for it in store_priv.items] == ["000000101", "000000102", "000000103"]
         assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
+
+        # 2b. Under `private_with_sort` (preserve_order=True, disable_sort_controls=False), sort remains enabled
+        cfg_withsort = load_condition_config(cond_path, "private_with_sort")
+        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
+        store_ws = PrivateStateStore()
+        extract_and_transform_page(page, rule_orders, store_ws, cfg_withsort, shuffle_seed=17)
+        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") is None
 
         # 3. shopping catalog <ol><li> list page
         page.set_content(_MOCK_SHOP_CATALOG_HTML)

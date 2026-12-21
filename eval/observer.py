@@ -23,7 +23,7 @@ from typing import Any
 import yaml
 from openai import OpenAI
 
-from eval.task_metrics import discover_trace_dirs
+from eval.task_metrics import discover_trace_dirs, sample_one_repeat_per_task
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -610,6 +610,12 @@ def main() -> None:
     parser.add_argument("--conditions", type=str, nargs="*", default=None, help="Optional condition filter.")
     parser.add_argument("--observers", type=str, nargs="*", default=None, help="Optional observer names filter.")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on unique task_ids (0 = all).")
+    parser.add_argument(
+        "--sample-one-repeat-seed",
+        type=int,
+        default=None,
+        help="Optional seed to pick one repeat_idx per task_id shared across all conditions.",
+    )
     parser.add_argument("--concurrency", type=int, default=8, help="Concurrent API worker threads (default: 8).")
     parser.add_argument("--resume", action="store_true", help="Skip jobs with existing valid prediction JSON.")
     parser.add_argument("--skip-t0", action="store_true", help="Skip prior baseline T0 inference.")
@@ -628,6 +634,8 @@ def main() -> None:
         observers = [o for o in observers if o["name"] in wanted_obs]
 
     trace_dirs = discover_trace_dirs(args.result_dirs, conditions=args.conditions)
+    if args.sample_one_repeat_seed is not None:
+        trace_dirs = sample_one_repeat_per_task(trace_dirs, args.sample_one_repeat_seed)
     if args.limit > 0:
         seen_tasks: list[str] = []
         limited: list[Path] = []
