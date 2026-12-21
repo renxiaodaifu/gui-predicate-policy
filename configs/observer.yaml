@@ -1,7 +1,7 @@
 api:
   base_url_env: LLM_API_BASE
   api_key_env: LLM_API_KEY
-  default_base_url: https://neolink.com/api/v1
+  default_base_url: https://bitwayapi.com/v1
 
 agent:
   name: qwen
@@ -12,16 +12,19 @@ agent:
   timeout_s: 60
 
 observers:
-  - name: deepseek
-    model: deepseek/deepseek-v4.1-flash
+  - name: claude
+    model: claude-sonnet-5-5
+    reasoning_effort: none
   - name: gpt
-    model: gp-6-lu
+    model: gpt-6.2-sol
+    reasoning_effort: null # gpt-6.2-sol rejects reasoning_effort="none"
   - name: gemini
     model: ge-4-hy
+    reasoning_effort: none
 
 sampling:
   temperature: 0
-  reasoning_effort: none # verified across deepseek/gpt/gemini without thinking-token truncation
+  reasoning_effort: none # default for observers that do not override it
   max_format_retries: 1
   max_tokens: null
   timeout_s: 240

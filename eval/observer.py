@@ -481,6 +481,7 @@ def _build_observer_jobs(
         for obs_spec in observers:
             obs_name = str(obs_spec["name"])
             obs_model = str(obs_spec["model"])
+            obs_extra = {"reasoning_effort": obs_spec["reasoning_effort"]} if "reasoning_effort" in obs_spec else {}
 
             if include_t0 and (obs_name, t0_key_id) not in seen_t0:
                 seen_t0.add((obs_name, t0_key_id))
@@ -496,6 +497,7 @@ def _build_observer_jobs(
                     "cloud_trace": cloud_trace,
                     "trace_dir": None,
                     "out_file": t0_out,
+                    **obs_extra,
                 })
 
             jobs.append({
@@ -505,6 +507,7 @@ def _build_observer_jobs(
                 "cloud_trace": cloud_trace,
                 "trace_dir": trace_dir,
                 "out_file": out_dir / "trace_T" / obs_name / t_subdir / f"{task_id}.json",
+                **obs_extra,
             })
 
             if include_tpre and has_detail_navigation(cloud_trace):
@@ -515,6 +518,7 @@ def _build_observer_jobs(
                     "cloud_trace": cloud_trace,
                     "trace_dir": trace_dir,
                     "out_file": out_dir / "trace_Tpre" / obs_name / t_subdir / f"{task_id}.json",
+                    **obs_extra,
                 })
 
     return jobs
@@ -555,6 +559,7 @@ def run_observer_batch(
     client = OpenAI(base_url=api_base_url, api_key=api_key, timeout=timeout_s)
 
     def _run_one(job: dict[str, Any]) -> dict[str, Any]:
+        eff = job["reasoning_effort"] if "reasoning_effort" in job else reasoning_effort
         res = run_single_observer_inference(
             client=client,
             observer_name=job["observer"],
@@ -563,7 +568,7 @@ def run_observer_batch(
             cloud_trace=job["cloud_trace"],
             trace_dir=job["trace_dir"],
             temperature=temperature,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=eff,
             max_format_retries=max_format_retries,
             max_tokens=max_tokens,
         )

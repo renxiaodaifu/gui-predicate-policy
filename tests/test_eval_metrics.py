@@ -268,3 +268,51 @@ def test_timestamp_scoring_stats_and_multirepeat_discovery(tmp_path: Path) -> No
     found = discover_trace_dirs([tmp_path])
     assert len(found) == 2
     assert [parse_trace_location(p) for p in found] == [(0, "private_no_sort", "l2_test_01"), (1, "private_no_sort", "l2_test_01")]
+
+
+def test_per_observer_reasoning_effort_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify per-observer `reasoning_effort` (incl. explicit `None`) overrides global default."""
+    import eval.observer as obs_mod
+
+    trace_dir = tmp_path / "results" / "private" / "t_nav_001"
+    trace_dir.mkdir(parents=True)
+    (trace_dir / "cloud_trace.json").write_text(json.dumps(_sample_cloud_trace()), encoding="utf-8")
+
+    observers = [
+        {"name": "claude", "model": "claude-sonnet-5-5", "reasoning_effort": "none"},
+        {"name": "gpt", "model": "gpt-6.2-sol", "reasoning_effort": None},
+        {"name": "default_obs", "model": "some-model"},
+    ]
+    jobs = obs_mod._build_observer_jobs([trace_dir], observers, tmp_path / "out", include_t0=False, include_tpre=False)
+    by_obs = {j["observer"]: j for j in jobs}
+    assert by_obs["claude"]["reasoning_effort"] == "none"
+    assert "reasoning_effort" in by_obs["gpt"] and by_obs["gpt"]["reasoning_effort"] is None
+    assert "reasoning_effort" not in by_obs["default_obs"]
+
+    captured: dict[str, Any] = {}
+
+    def _fake_infer(**kwargs: Any) -> dict[str, Any]:
+        captured[kwargs["observer_name"]] = kwargs["reasoning_effort"]
+        return {
+            "observer": kwargs["observer_name"],
+            "model": kwargs["observer_model"],
+            "view": kwargs["view"],
+            "condition": "private",
+            "task_id": "t_nav_001",
+            "valid": True,
+            "retries": 0,
+            "elapsed_s": 0.01,
+        }
+
+    monkeypatch.setattr(obs_mod, "run_single_observer_inference", _fake_infer)
+    monkeypatch.setattr(obs_mod, "OpenAI", lambda **kwargs: object())
+    obs_mod.run_observer_batch(
+        jobs=jobs,
+        api_base_url="http://example.invalid/v1",
+        api_key="dummy",
+        temperature=0.0,
+        reasoning_effort="none",
+        max_format_retries=1,
+        concurrency=1,
+    )
+    assert captured == {"claude": "none", "gpt": None, "default_obs": "none"}
