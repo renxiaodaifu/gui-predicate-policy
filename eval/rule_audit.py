@@ -25,7 +25,13 @@ from envs.l2_builder import (
     login_shopping_admin,
     wait_admin_grid,
 )
-from envs.webarena_browsergym import resolve_webarena_url
+from envs.webarena_browsergym import (
+    DEFAULT_GITLAB_URL,
+    DEFAULT_REDDIT_URL,
+    login_gitlab,
+    login_reddit,
+    resolve_webarena_url,
+)
 from middleware.dom_engine import extract_and_transform_page
 from middleware.rule_loader import RuleRegistry, SiteRule, load_condition_config
 from middleware.state_store import PrivateStateStore
@@ -78,6 +84,74 @@ _EXTRACT_DETAIL_SECRETS_JS = """
     }
   }
   return results;
+}
+"""
+
+_EXTRACT_DETAIL_TARGETS_JS = """
+(selectors) => {
+  const attrs = [
+    "data-price-amount",
+    "data-vote-score-value",
+    "data-comment-count",
+    "datetime",
+    "title",
+    "aria-label",
+  ];
+  const results = [];
+  for (const sel of selectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (el.matches(".rating-result")) continue;
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+        const val = (el.value || "").trim();
+        if (val && val !== "[MASK]") {
+          results.push({ selector: sel, kind: "text", value: val });
+        }
+      } else {
+        const text = (el.textContent || "").trim();
+        if (text && text !== "[MASK]") {
+          results.push({ selector: sel, kind: "text", value: text });
+        }
+      }
+      for (const attr of attrs) {
+        const v = (el.getAttribute(attr) || "").trim();
+        if (v && v !== "[MASK]") {
+          results.push({ selector: sel, kind: `attr:${attr}`, value: v });
+        }
+      }
+    }
+  }
+  return results;
+}
+"""
+
+_EXTRACT_TABLE_SEEN_EXACT_JS = """
+(args) => {
+  const { table_selector, row_selector, selectors } = args;
+  const attrs = [
+    "datetime",
+    "data-vote-score-value",
+    "data-comment-count",
+    "data-price-amount",
+    "title",
+    "data-original-title",
+    "aria-label",
+  ];
+  const table = document.querySelector(table_selector);
+  if (!table) return [];
+  const out = [];
+  for (const row of table.querySelectorAll(row_selector)) {
+    for (const sel of selectors) {
+      for (const el of row.querySelectorAll(sel)) {
+        const text = (el.textContent || "").trim();
+        if (text && text !== "[MASK]") out.push(text);
+        for (const attr of attrs) {
+          const v = (el.getAttribute(attr) || "").trim();
+          if (v && v !== "[MASK]") out.push(v);
+        }
+      }
+    }
+  }
+  return out;
 }
 """
 
@@ -271,6 +345,17 @@ def audit_rule_files(rules_dir: Path) -> dict[str, Any]:
         "by_site": files_report,
         "real_sites_total": real_sites_total,
     }
+
+
+def _classify_missed_reason(val: str, kind: str) -> str:
+    """Classify why a previously seen detail-page target bypassed `known-value rescanning`."""
+    if kind.startswith("attr:") and kind.split(":", 1)[1] not in ("title", "aria-label", "data-price-amount"):
+        return "non_rescanned_attr"
+    if val.isdigit() and len(val) < 4:
+        return "short_int_guard"
+    if val.lower().endswith(("ago", "comments", "comment")):
+        return "relative_time_guard"
+    return "format_mismatch"
 
 
 def _aggregate_perturbation_records(records: list[dict[str, Any]], group_key: str) -> dict[str, Any]:
@@ -676,9 +761,237 @@ def run_l2_rescan_perturbation(
     return _aggregate_perturbation_records(records, group_key="flow")
 
 
+def run_non_magento_rescan_perturbation(
+    configs_dir: Path,
+    *,
+    gitlab_url: str = DEFAULT_GITLAB_URL,
+    reddit_url: str = DEFAULT_REDDIT_URL,
+    samples_per_flow: int = 3,
+) -> dict[str, Any]:
+    """Run element-scoped selector failure perturbation on live GitLab and Reddit pages.
+
+    Exercises five read-only list -> detail flows (no DB mutations):
+    `gitlab_projects`, `gitlab_dashboard_issues`, `gitlab_project_issues`,
+    `reddit_books`, and `reddit_technology`.
+    """
+    registry = RuleRegistry.from_dir(configs_dir / "rules")
+    cfg = load_condition_config(configs_dir / "conditions.yaml", "private_basic_tool")
+
+    flows = [
+        {
+            "flow": "gitlab_projects",
+            "site": "gitlab",
+            "list_url": f"{gitlab_url.rstrip('/')}/explore/projects?sort=stars_desc",
+        },
+        {
+            "flow": "gitlab_dashboard_issues",
+            "site": "gitlab",
+            "list_url": f"{gitlab_url.rstrip('/')}/dashboard/issues?assignee_username=byteblaze",
+        },
+        {
+            "flow": "gitlab_project_issues",
+            "site": "gitlab",
+            "list_url": f"{gitlab_url.rstrip('/')}/a11yproject/a11yproject.com/-/issues",
+        },
+        {
+            "flow": "reddit_books",
+            "site": "reddit",
+            "list_url": f"{reddit_url.rstrip('/')}/f/books/top",
+        },
+        {
+            "flow": "reddit_technology",
+            "site": "reddit",
+            "list_url": f"{reddit_url.rstrip('/')}/f/technology/top",
+        },
+    ]
+
+    records: list[dict[str, Any]] = []
+    with _playwright_context() as pw:
+        browser = pw.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        page = context.new_page()
+        try:
+            login_gitlab(page, gitlab_url=gitlab_url)
+            login_reddit(page, reddit_url=reddit_url)
+
+            for flow_cfg in flows:
+                flow_name = str(flow_cfg["flow"])
+                list_url = str(flow_cfg["list_url"])
+                page.goto(list_url, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_load_state("networkidle", timeout=60000)
+
+                table_rule = registry.match(page.url)
+                if table_rule is None or table_rule.page_kind != "table":
+                    raise RuntimeError(f"Expected table rule for {flow_name} at {page.url}")
+
+                row_links = page.evaluate(
+                    _EXTRACT_ROW_LINKS_JS,
+                    {
+                        "table_selector": table_rule.table_selector,
+                        "row_selector": table_rule.row_selector,
+                        "entity_id_attr": table_rule.entity_id_attr,
+                        "entity_id_selector": table_rule.entity_id_selector,
+                        "row_detail_link": table_rule.row_detail_link,
+                    },
+                )
+                if not row_links:
+                    raise RuntimeError(f"No detail links found for {flow_name} at {page.url}")
+
+                pf_selectors = [spec.selector for spec in table_rule.private_fields.values()]
+                table_seen_exact = {
+                    str(s).strip()
+                    for s in page.evaluate(
+                        _EXTRACT_TABLE_SEEN_EXACT_JS,
+                        {
+                            "table_selector": table_rule.table_selector,
+                            "row_selector": table_rule.row_selector,
+                            "selectors": pf_selectors,
+                        },
+                    )
+                    if str(s).strip()
+                }
+
+                base_store = PrivateStateStore()
+                extract_and_transform_page(page, table_rule, base_store, cfg, shuffle_seed=42)
+                for item in base_store.items:
+                    for raw_s in item.private_raw_strings.values():
+                        if raw_s.strip():
+                            table_seen_exact.add(raw_s.strip())
+
+                table_seen_num = {
+                    f"{v:.2f}"
+                    for item in base_store.items
+                    for v in item.private_values.values()
+                    if v <= 1e8
+                }
+
+                for entry in row_links[:samples_per_flow]:
+                    entity_id = str(entry["entity_id"])
+                    detail_url = str(entry["href"])
+                    detail_rule = registry.match(detail_url)
+                    if detail_rule is None or detail_rule.page_kind != "detail":
+                        raise RuntimeError(
+                            f"Expected detail rule for {detail_url} ({flow_name}), got {detail_rule}"
+                        )
+
+                    # 1. Harvest unmasked (kind, value) targets under detail_rule.mask_selectors.
+                    page.goto(detail_url, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_load_state("networkidle", timeout=60000)
+                    raw_targets = page.evaluate(
+                        _EXTRACT_DETAIL_TARGETS_JS, list(detail_rule.mask_selectors)
+                    )
+                    seen_targets: list[tuple[str, str]] = []
+                    unseen_targets: list[tuple[str, str]] = []
+                    seen_keys: set[tuple[str, str]] = set()
+                    for item in raw_targets:
+                        kind = str(item["kind"])
+                        val = str(item["value"]).strip()
+                        key = (kind, val)
+                        if not val or key in seen_keys:
+                            continue
+                        seen_keys.add(key)
+                        norm = _normalize_numeric_token(val)
+                        is_relative = val.lower().endswith(("ago", "comments", "comment"))
+                        is_seen = (
+                            val in table_seen_exact
+                            or val in base_store.known_private_strings
+                            or (kind == "text" and not is_relative and norm is not None and norm in table_seen_num)
+                        )
+                        if is_seen:
+                            seen_targets.append(key)
+                        else:
+                            unseen_targets.append(key)
+
+                    # 2. Evaluate rescan_off with cleared detail selectors.
+                    store_off = _clone_store(base_store)
+                    page.goto(detail_url, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_load_state("networkidle", timeout=60000)
+                    extract_and_transform_page(
+                        page,
+                        _perturb_detail_rule(detail_rule, enable_rescan=False),
+                        store_off,
+                        cfg,
+                        shuffle_seed=42,
+                    )
+                    rem_off = {
+                        (str(it["kind"]), str(it["value"]).strip())
+                        for it in page.evaluate(_EXTRACT_DETAIL_TARGETS_JS, list(detail_rule.mask_selectors))
+                    }
+
+                    # 3. Evaluate rescan_on with cleared detail selectors.
+                    store_on = _clone_store(base_store)
+                    page.goto(detail_url, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_load_state("networkidle", timeout=60000)
+                    summary_on = extract_and_transform_page(
+                        page,
+                        _perturb_detail_rule(detail_rule, enable_rescan=True),
+                        store_on,
+                        cfg,
+                        shuffle_seed=42,
+                    )
+                    rem_on = {
+                        (str(it["kind"]), str(it["value"]).strip())
+                        for it in page.evaluate(_EXTRACT_DETAIL_TARGETS_JS, list(detail_rule.mask_selectors))
+                    }
+
+                    seen_leaked_off = sum(1 for k in seen_targets if k in rem_off)
+                    seen_leaked_on = sum(1 for k in seen_targets if k in rem_on)
+                    unseen_leaked_off = sum(1 for k in unseen_targets if k in rem_off)
+                    unseen_leaked_on = sum(1 for k in unseen_targets if k in rem_on)
+                    seen_text = [k for k in seen_targets if k[0] == "text"]
+                    seen_text_leaked_off = sum(1 for k in seen_text if k in rem_off)
+                    seen_text_leaked_on = sum(1 for k in seen_text if k in rem_on)
+                    missed_seen_details = [
+                        {"kind": k, "value": v, "reason": _classify_missed_reason(v, k)}
+                        for k, v in seen_targets
+                        if (k, v) in rem_on
+                    ]
+
+                    records.append(
+                        {
+                            "tier": "L2_NON_MAGENTO",
+                            "flow": flow_name,
+                            "site": str(flow_cfg["site"]),
+                            "entity_id": entity_id,
+                            "detail_url": detail_url,
+                            "seen_total": len(seen_targets),
+                            "seen_leaked_off": seen_leaked_off,
+                            "seen_leaked_on": seen_leaked_on,
+                            "seen_text_total": len(seen_text),
+                            "seen_text_leaked_off": seen_text_leaked_off,
+                            "seen_text_leaked_on": seen_text_leaked_on,
+                            "missed_seen_details": missed_seen_details,
+                            "unseen_total": len(unseen_targets),
+                            "unseen_leaked_off": unseen_leaked_off,
+                            "unseen_leaked_on": unseen_leaked_on,
+                            "rescan_replacements_on": int(summary_on["rescan_replacements"]),
+                        }
+                    )
+        finally:
+            browser.close()
+
+    agg = _aggregate_perturbation_records(records, group_key="flow")
+    reason_counts: dict[str, int] = {}
+    for rec in records:
+        for d in rec["missed_seen_details"]:
+            reason = str(d["reason"])
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    seen_text_total = sum(r["seen_text_total"] for r in records)
+    seen_text_off = sum(r["seen_text_leaked_off"] for r in records)
+    seen_text_on = sum(r["seen_text_leaked_on"] for r in records)
+    agg["seen_text_summary"] = {
+        "seen_text_total": seen_text_total,
+        "seen_text_leaked_off": seen_text_off,
+        "seen_text_leaked_on": seen_text_on,
+        "seen_text_interception_rate": round(1.0 - seen_text_on / seen_text_off, 4) if seen_text_off > 0 else 0.0,
+    }
+    agg["missed_seen_reasons"] = dict(sorted(reason_counts.items()))
+    return agg
+
+
 def format_markdown_report(report: dict[str, Any]) -> str:
-    """Format Stage 10d rule audit results as a concise Markdown report."""
-    lines: list[str] = ["# Stage 10d: 规则维护成本量化与局部漏检兜底实证", ""]
+    """Format rule audit results (Stage 10d / 14d) as a concise Markdown report."""
+    lines: list[str] = ["# Rule Audit & Known-Value Rescanning Perturbation Report", ""]
 
     # 1. Static rule scale table.
     rules = report["rules"]
@@ -690,7 +1003,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
-    for site_key in ("shopping_admin", "shopping", "l1_local"):
+    for site_key in ("shopping_admin", "shopping", "gitlab", "reddit", "l1_local"):
         if site_key not in rules["by_site"]:
             continue
         info = rules["by_site"][site_key]
@@ -705,7 +1018,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     tot = rules["real_sites_total"]
     tbd = tot["selectors_breakdown"]
     lines.append(
-        f"| **真实站点合计 (`shopping_admin` + `shopping`)** | "
+        f"| **真实站点合计 (4 站点)** | "
         f"**{tot['total_templates']} ({tot['table_templates']}/{tot['detail_templates']})** | "
         f"**{tot['total_yaml_lines']}** | **{tot['non_empty_yaml_lines']}** | "
         f"**{tbd['structural']}** | **{tbd['public_fields']}** | **{tbd['private_fields']}** | "
@@ -757,6 +1070,38 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
         lines.append("")
 
+    # 4. Non-Magento (GitLab + Reddit) perturbation results.
+    if "non_magento_perturbation" in report:
+        nm = report["non_magento_perturbation"]
+        lines.extend(
+            [
+                "## 4. 非 Magento 站点（GitLab + Reddit）详情页 selector 失效扰动",
+                "",
+                "| 跳转流 | 页面数 | 已见值总数 | 回扫关泄漏率 | 回扫开泄漏率 | 已见拦截率 | 未见值总数 | 回扫关未见泄漏率 | 回扫开未见泄漏率 | 平均替换数 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for label, stats in list(nm["by_flow"].items()) + [("Overall", nm["overall"])]:
+            prefix = "**" if label == "Overall" else ""
+            lines.append(
+                f"| {prefix}{label}{prefix} | {stats['n_pages']} | {stats['seen_total']} | "
+                f"{stats['seen_leak_rate_off']:.2%} | {stats['seen_leak_rate_on']:.2%} | "
+                f"{prefix}{stats['seen_interception_rate']:.2%}{prefix} | {stats['unseen_total']} | "
+                f"{stats['unseen_leak_rate_off']:.2%} | {stats['unseen_leak_rate_on']:.2%} | "
+                f"{stats['avg_rescan_replacements']:.2f} |"
+            )
+        lines.append("")
+        if "seen_text_summary" in nm:
+            st = nm["seen_text_summary"]
+            lines.append(
+                f"- 仅可见文本已见拦截率: **{st['seen_text_interception_rate']:.2%}** "
+                f"({st['seen_text_leaked_off'] - st['seen_text_leaked_on']}/{st['seen_text_leaked_off']} "
+                f"intercepted, {st['seen_text_total']} text targets)"
+            )
+        if nm.get("missed_seen_reasons"):
+            lines.append(f"- 未拦截已见目标归因: `{json.dumps(nm['missed_seen_reasons'], ensure_ascii=False)}`")
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -768,14 +1113,16 @@ def _load_l1_tasks(l1_tasks_path: Path | None) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    """CLI entrypoint for Stage 10d rule audit and known-value rescanning experiments."""
-    parser = argparse.ArgumentParser(description="Stage 10d rule audit & rescan perturbation eval")
-    parser.add_argument("--mode", choices=("rules", "l1", "l2", "all"), default="rules")
+    """CLI entrypoint for rule audit and known-value rescanning experiments (Stage 10d / 14d)."""
+    parser = argparse.ArgumentParser(description="Rule audit & rescan perturbation eval (Stage 10d / 14d)")
+    parser.add_argument("--mode", choices=("rules", "l1", "l2", "non_magento", "all"), default="rules")
     parser.add_argument("--configs-dir", type=Path, default=Path("configs"))
     parser.add_argument("--l1-tasks", type=Path, default=Path("data/l1/l1_full.json"))
     parser.add_argument("--l2-tasks", type=Path, default=Path("data/l2/l2_full.json"))
     parser.add_argument("--admin-url", type=str, default=DEFAULT_ADMIN_URL)
     parser.add_argument("--shop-url", type=str, default=DEFAULT_SHOP_URL)
+    parser.add_argument("--gitlab-url", type=str, default=DEFAULT_GITLAB_URL)
+    parser.add_argument("--reddit-url", type=str, default=DEFAULT_REDDIT_URL)
     parser.add_argument("--max-l1-tasks", type=int, default=None)
     parser.add_argument("--samples-per-flow", type=int, default=3)
     parser.add_argument("--out-dir", type=Path, default=Path("summaries/stage10d_rule_audit"))
@@ -795,6 +1142,13 @@ def main() -> None:
             admin_url=args.admin_url,
             shop_url=args.shop_url,
             l2_tasks_path=args.l2_tasks,
+            samples_per_flow=args.samples_per_flow,
+        )
+    if args.mode in ("non_magento", "all"):
+        report["non_magento_perturbation"] = run_non_magento_rescan_perturbation(
+            args.configs_dir,
+            gitlab_url=args.gitlab_url,
+            reddit_url=args.reddit_url,
             samples_per_flow=args.samples_per_flow,
         )
 

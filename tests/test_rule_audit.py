@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from envs.l1_generator import generate_l1_mini
-from eval.rule_audit import audit_rule_files, run_l1_rescan_perturbation
+from eval.rule_audit import (
+    _classify_missed_reason,
+    audit_rule_files,
+    format_markdown_report,
+    run_l1_rescan_perturbation,
+)
 
 CONFIGS_DIR = Path(__file__).resolve().parent.parent / "configs"
 
@@ -68,3 +73,20 @@ def test_l1_rescan_perturbation_seen_vs_unseen() -> None:
     assert overall["unseen_total"] > 0
     assert overall["unseen_leak_rate_on"] > 0.0
     assert overall["avg_rescan_replacements"] > 0.0
+
+
+def test_format_markdown_four_sites_and_missed_reason() -> None:
+    """Verify Markdown report includes all 4 real sites and missed-reason classification."""
+    report = {"rules": audit_rule_files(CONFIGS_DIR / "rules")}
+    md = format_markdown_report(report)
+    for site in ("`shopping_admin`", "`shopping`", "`gitlab`", "`reddit`", "`l1_local`"):
+        assert site in md
+    assert "真实站点合计 (4 站点)" in md
+    assert "**17 (9/8)**" in md
+    assert "**143**" in md
+
+    assert _classify_missed_reason("55", "text") == "short_int_guard"
+    assert _classify_missed_reason("3 years ago", "text") == "relative_time_guard"
+    assert _classify_missed_reason("2023-03-19T20:05:49Z", "attr:datetime") == "non_rescanned_attr"
+    assert _classify_missed_reason("2023-03-19T20:05:49Z", "attr:data-vote-score-value") == "non_rescanned_attr"
+    assert _classify_missed_reason("1234", "text") == "format_mismatch"
