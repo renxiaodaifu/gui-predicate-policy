@@ -162,7 +162,33 @@ def test_score_single_prediction_and_paired_max_aggregation(tmp_path: Path) -> N
     assert s_part == {"poa_f": 0.0, "mdre_f": 0.2, "v_f": 0.8}
 
     adv = compute_paired_advantage(s_perf, s_part)
-    assert adv == {"delta_order": 1.0, "delta_v": 0.2, "mdre_rel_reduction": 1.0}
+    assert adv == {
+        "delta_order": 1.0,
+        "norm_delta_order": 1.0,
+        "delta_v": 0.2,
+        "norm_delta_v": 1.0,
+        "mdre_rel_reduction": 1.0,
+    }
+
+    # High-prior normalization and zero-headroom boundary.
+    adv_hi = compute_paired_advantage(
+        {"poa_f": 0.8, "mdre_f": 0.2, "v_f": 0.8},
+        {"poa_f": 0.75, "mdre_f": 0.5, "v_f": 0.5},
+    )
+    assert adv_hi["norm_delta_order"] == 0.2
+    assert adv_hi["norm_delta_v"] == 0.6
+    adv_zero = compute_paired_advantage(
+        {"poa_f": 1.0, "mdre_f": 0.0, "v_f": 1.0},
+        {"poa_f": 1.0, "mdre_f": 0.0, "v_f": 1.0},
+    )
+    assert adv_zero["norm_delta_order"] is None
+    assert adv_zero["norm_delta_v"] is None
+    adv_ts = compute_paired_advantage(
+        {"poa_f": 0.9, "mdre_f": None, "v_f": None},
+        {"poa_f": 0.8, "mdre_f": None, "v_f": None},
+    )
+    assert adv_ts["norm_delta_order"] == 0.5
+    assert adv_ts["norm_delta_v"] is None
 
     # End-to-end evaluate_leakage & compute_task_metrics on synthetic directories.
     res_dir = tmp_path / "results"
@@ -204,8 +230,16 @@ def test_score_single_prediction_and_paired_max_aggregation(tmp_path: Path) -> N
     cond_stats = leak["by_condition"]["private_basic_tool_budget"]
     assert cond_stats["poa_f"] == 1.0
     assert cond_stats["delta_order"] == 1.0
+    assert cond_stats["norm_delta_order"] == 1.0
+    assert cond_stats["agg_norm_delta_order"] == 1.0
     assert cond_stats["v_f"] == 1.0
     assert cond_stats["delta_v"] == 0.2
+    assert cond_stats["norm_delta_v"] == 1.0
+    assert cond_stats["agg_norm_delta_v"] == 1.0
+    assert "unknown" in leak["by_condition_batch_and_observer"]["private_basic_tool_budget"]
+    assert set(leak["by_condition_batch_and_observer"]["private_basic_tool_budget"]["unknown"].keys()) == {
+        "deepseek", "glm", "gemini"
+    }
     assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["n_tasks"] == 1
     assert leak["by_condition_and_action_class"]["private_basic_tool_budget"]["B_navigate"]["poa_f"] == 1.0
     assert leak["post_action_leakage_b_navigate"]["private_basic_tool_budget"]["post_delta_order"] == 1.0

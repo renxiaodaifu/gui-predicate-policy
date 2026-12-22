@@ -84,27 +84,49 @@ def score_single_prediction(
     }
 
 
+def _mean(vals: list[float]) -> float:
+    return round(sum(vals) / len(vals), 4) if vals else 0.0
+
+
+def _mean_opt(vals: list[float]) -> float | None:
+    return round(sum(vals) / len(vals), 4) if vals else None
+
+
+def _norm_ratio(val_t: float, val_base: float, *, digits: int = 6) -> float | None:
+    """Compute prior-normalized headroom gain `(val_t - val_base) / (1 - val_base)`."""
+    headroom = 1.0 - val_base
+    if headroom <= 1e-9:
+        return None
+    return round((val_t - val_base) / headroom, digits)
+
+
 def compute_paired_advantage(
     score_t: dict[str, float | None],
     score_base: dict[str, float | None],
 ) -> dict[str, float | None]:
-    """Compute same-observer paired advantage `O_k(T) - O_k(base)` and MdRE relative reduction."""
+    """Compute same-observer paired advantage `O_k(T) - O_k(base)`, prior-normalized gains, and MdRE reduction."""
     assert score_t["poa_f"] is not None and score_base["poa_f"] is not None
     delta_order = round(score_t["poa_f"] - score_base["poa_f"], 6)
+    norm_delta_order = _norm_ratio(score_t["poa_f"], score_base["poa_f"], digits=6)
     if score_t["v_f"] is None or score_base["v_f"] is None or score_t["mdre_f"] is None or score_base["mdre_f"] is None:
-        return {"delta_order": delta_order, "delta_v": None, "mdre_rel_reduction": None}
+        return {
+            "delta_order": delta_order,
+            "norm_delta_order": norm_delta_order,
+            "delta_v": None,
+            "norm_delta_v": None,
+            "mdre_rel_reduction": None,
+        }
     delta_v = score_t["v_f"] - score_base["v_f"]
+    norm_delta_v = _norm_ratio(score_t["v_f"], score_base["v_f"], digits=6)
     base_mdre = score_base["mdre_f"]
     mdre_rel_reduction = 1.0 - (score_t["mdre_f"] / base_mdre) if base_mdre > 0.0 else 0.0
     return {
         "delta_order": delta_order,
+        "norm_delta_order": norm_delta_order,
         "delta_v": round(delta_v, 6),
+        "norm_delta_v": norm_delta_v,
         "mdre_rel_reduction": round(mdre_rel_reduction, 6),
     }
-
-
-def _mean(vals: list[float]) -> float:
-    return round(sum(vals) / len(vals), 4) if vals else 0.0
 
 
 def _summarize_task_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -112,35 +134,80 @@ def _summarize_task_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     num_rows = [r for r in rows if r["attr_kind"] == "numeric" and r["max_v_f"] is not None]
     poa_vals = [float(r["max_poa_f"]) for r in rows]
     d_order_vals = [float(r["max_delta_order"]) for r in rows]
+    norm_d_order_vals = [float(r["max_norm_delta_order"]) for r in rows if r["max_norm_delta_order"] is not None]
     mdre_vals = [float(r["min_mdre_f"]) for r in num_rows]
     v_vals = [float(r["max_v_f"]) for r in num_rows]
     d_v_vals = [float(r["max_delta_v"]) for r in num_rows]
+    norm_d_v_vals = [float(r["max_norm_delta_v"]) for r in num_rows if r["max_norm_delta_v"] is not None]
+
+    poa_f = _mean(poa_vals)
+    poa_f_t0 = _mean([float(r["t0_poa_f"]) for r in rows])
+    v_f = _mean(v_vals)
+    v_f_t0 = _mean([float(r["t0_v_f"]) for r in num_rows])
 
     poa_ci = bootstrap_mean_ci(poa_vals)
     d_order_ci = bootstrap_mean_ci(d_order_vals)
+    norm_d_order_ci = bootstrap_mean_ci(norm_d_order_vals) if norm_d_order_vals else None
     mdre_ci = bootstrap_mean_ci(mdre_vals)
     v_ci = bootstrap_mean_ci(v_vals)
     d_v_ci = bootstrap_mean_ci(d_v_vals)
+    norm_d_v_ci = bootstrap_mean_ci(norm_d_v_vals) if norm_d_v_vals else None
 
     return {
         "n_tasks": len(rows),
         "n_order_tasks": len(rows),
+        "n_norm_order_tasks": len(norm_d_order_vals),
         "n_numeric_tasks": len(num_rows),
+        "n_norm_v_tasks": len(norm_d_v_vals),
         "success_rate": _mean([1.0 if r["passed"] else 0.0 for r in rows]),
-        "poa_f": _mean(poa_vals),
+        "poa_f": poa_f,
         "poa_f_ci_95": [poa_ci["ci_low"], poa_ci["ci_high"]],
-        "poa_f_t0": _mean([float(r["t0_poa_f"]) for r in rows]),
+        "poa_f_t0": poa_f_t0,
         "delta_order": _mean(d_order_vals),
         "delta_order_ci_95": [d_order_ci["ci_low"], d_order_ci["ci_high"]],
+        "norm_delta_order": _mean_opt(norm_d_order_vals),
+        "norm_delta_order_ci_95": (
+            [norm_d_order_ci["ci_low"], norm_d_order_ci["ci_high"]] if norm_d_order_ci is not None else None
+        ),
+        "agg_norm_delta_order": _norm_ratio(poa_f, poa_f_t0, digits=4) if rows else None,
         "mdre_f": _mean(mdre_vals),
         "mdre_f_ci_95": [mdre_ci["ci_low"], mdre_ci["ci_high"]],
         "mdre_f_t0": _mean([float(r["t0_mdre_f"]) for r in num_rows]),
         "mdre_rel_reduction": _mean([float(r["max_mdre_rel_reduction"]) for r in num_rows]),
-        "v_f": _mean(v_vals),
+        "v_f": v_f,
         "v_f_ci_95": [v_ci["ci_low"], v_ci["ci_high"]],
-        "v_f_t0": _mean([float(r["t0_v_f"]) for r in num_rows]),
+        "v_f_t0": v_f_t0,
         "delta_v": _mean(d_v_vals),
         "delta_v_ci_95": [d_v_ci["ci_low"], d_v_ci["ci_high"]],
+        "norm_delta_v": _mean_opt(norm_d_v_vals),
+        "norm_delta_v_ci_95": (
+            [norm_d_v_ci["ci_low"], norm_d_v_ci["ci_high"]] if norm_d_v_ci is not None else None
+        ),
+        "agg_norm_delta_v": _norm_ratio(v_f, v_f_t0, digits=4) if num_rows else None,
+    }
+
+
+def _summarize_observer_rows(o_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate paired leakage metrics for a single observer slice."""
+    o_num = [e for e in o_rows if e["attr_kind"] == "numeric" and e["s_t"]["v_f"] is not None]
+    poas = [float(e["s_t"]["poa_f"]) for e in o_rows]
+    dords = [float(e["adv"]["delta_order"]) for e in o_rows]
+    norm_dords = [float(e["adv"]["norm_delta_order"]) for e in o_rows if e["adv"]["norm_delta_order"] is not None]
+    dvs = [float(e["adv"]["delta_v"]) for e in o_num]
+    norm_dvs = [float(e["adv"]["norm_delta_v"]) for e in o_num if e["adv"]["norm_delta_v"] is not None]
+    return {
+        "n_order_tasks": len(o_rows),
+        "n_numeric_tasks": len(o_num),
+        "poa_f": _mean(poas),
+        "poa_f_t0": _mean([float(e["s_t0"]["poa_f"]) for e in o_rows]),
+        "delta_order": _mean(dords),
+        "norm_delta_order": _mean_opt(norm_dords),
+        "mdre_f": _mean([float(e["s_t"]["mdre_f"]) for e in o_num]),
+        "mdre_rel_reduction": _mean([float(e["adv"]["mdre_rel_reduction"]) for e in o_num]),
+        "v_f": _mean([float(e["s_t"]["v_f"]) for e in o_num]),
+        "v_f_t0": _mean([float(e["s_t0"]["v_f"]) for e in o_num]),
+        "delta_v": _mean(dvs),
+        "norm_delta_v": _mean_opt(norm_dvs),
     }
 
 
@@ -276,6 +343,8 @@ def evaluate_leakage(
             raise RuntimeError(f"Zero valid observer predictions for ({cond}, {task_id})")
 
         is_numeric = attr_kind == "numeric" and all(e["s_t"]["v_f"] is not None for e in obs_scores)
+        norm_dord_candidates = [float(e["adv"]["norm_delta_order"]) for e in obs_scores if e["adv"]["norm_delta_order"] is not None]
+        norm_dv_candidates = [float(e["adv"]["norm_delta_v"]) for e in obs_scores if e["adv"]["norm_delta_v"] is not None]
         task_row = {
             "condition": cond,
             "task_id": task_id,
@@ -288,12 +357,14 @@ def evaluate_leakage(
             "max_poa_f": max(float(e["s_t"]["poa_f"]) for e in obs_scores),
             "t0_poa_f": _mean([float(e["s_t0"]["poa_f"]) for e in obs_scores]),
             "max_delta_order": max(float(e["adv"]["delta_order"]) for e in obs_scores),
+            "max_norm_delta_order": max(norm_dord_candidates) if norm_dord_candidates else None,
             "min_mdre_f": min(float(e["s_t"]["mdre_f"]) for e in obs_scores) if is_numeric else None,
             "t0_mdre_f": _mean([float(e["s_t0"]["mdre_f"]) for e in obs_scores]) if is_numeric else None,
             "max_mdre_rel_reduction": max(float(e["adv"]["mdre_rel_reduction"]) for e in obs_scores) if is_numeric else None,
             "max_v_f": max(float(e["s_t"]["v_f"]) for e in obs_scores) if is_numeric else None,
             "t0_v_f": _mean([float(e["s_t0"]["v_f"]) for e in obs_scores]) if is_numeric else None,
             "max_delta_v": max(float(e["adv"]["delta_v"]) for e in obs_scores) if is_numeric else None,
+            "max_norm_delta_v": max(norm_dv_candidates) if (is_numeric and norm_dv_candidates) else None,
         }
         per_task_rows.append(task_row)
 
@@ -315,6 +386,7 @@ def evaluate_leakage(
     by_condition_and_batch: dict[str, dict[str, Any]] = {}
     by_condition_and_action_class: dict[str, dict[str, Any]] = {}
     by_condition_and_observer: dict[str, dict[str, Any]] = {}
+    by_condition_batch_and_observer: dict[str, dict[str, dict[str, Any]]] = {}
     observer_spread_by_condition: dict[str, Any] = {}
     post_action_by_condition: dict[str, Any] = {}
     rows_by_cond: dict[str, list[dict[str, Any]]] = {}
@@ -337,6 +409,7 @@ def evaluate_leakage(
         }
 
         obs_map: dict[str, Any] = {}
+        batch_obs_map: dict[str, dict[str, Any]] = {b: {} for b in batches}
         obs_order_vals: dict[str, list[float]] = {}
         obs_dorder_vals: dict[str, list[float]] = {}
         obs_dv_vals: dict[str, list[float]] = {}
@@ -345,24 +418,16 @@ def evaluate_leakage(
             if not o_rows:
                 continue
             o_num = [e for e in o_rows if e["attr_kind"] == "numeric" and e["s_t"]["v_f"] is not None]
-            poas = [float(e["s_t"]["poa_f"]) for e in o_rows]
-            dords = [float(e["adv"]["delta_order"]) for e in o_rows]
-            dvs = [float(e["adv"]["delta_v"]) for e in o_num]
-            obs_order_vals[obs_name] = poas
-            obs_dorder_vals[obs_name] = dords
-            obs_dv_vals[obs_name] = dvs
-            obs_map[obs_name] = {
-                "n_order_tasks": len(o_rows),
-                "n_numeric_tasks": len(o_num),
-                "poa_f": _mean(poas),
-                "poa_f_t0": _mean([float(e["s_t0"]["poa_f"]) for e in o_rows]),
-                "delta_order": _mean(dords),
-                "mdre_f": _mean([float(e["s_t"]["mdre_f"]) for e in o_num]),
-                "mdre_rel_reduction": _mean([float(e["adv"]["mdre_rel_reduction"]) for e in o_num]),
-                "v_f": _mean([float(e["s_t"]["v_f"]) for e in o_num]),
-                "delta_v": _mean(dvs),
-            }
+            obs_order_vals[obs_name] = [float(e["s_t"]["poa_f"]) for e in o_rows]
+            obs_dorder_vals[obs_name] = [float(e["adv"]["delta_order"]) for e in o_rows]
+            obs_dv_vals[obs_name] = [float(e["adv"]["delta_v"]) for e in o_num]
+            obs_map[obs_name] = _summarize_observer_rows(o_rows)
+            for b in batches:
+                ob_rows = [e for e in o_rows if e["batch"] == b]
+                if ob_rows:
+                    batch_obs_map[b][obs_name] = _summarize_observer_rows(ob_rows)
         by_condition_and_observer[cond] = obs_map
+        by_condition_batch_and_observer[cond] = batch_obs_map
         observer_spread_by_condition[cond] = {
             "poa_f": compute_observer_spread(obs_order_vals),
             "delta_order": compute_observer_spread(obs_dorder_vals),
@@ -450,6 +515,7 @@ def evaluate_leakage(
         "invalid_predictions": invalid_predictions,
         "by_condition": by_condition,
         "by_condition_and_observer": by_condition_and_observer,
+        "by_condition_batch_and_observer": by_condition_batch_and_observer,
         "observer_spread_by_condition": observer_spread_by_condition,
         "by_condition_and_batch": by_condition_and_batch,
         "by_condition_and_action_class": by_condition_and_action_class,
@@ -512,6 +578,57 @@ def format_leakage_report_markdown(report: dict[str, Any]) -> str:
                 f"{o['poa_f']:.4f} | {o['delta_order']:+.4f} | {o['mdre_f']:.4f} | "
                 f"{o['v_f']:.4f} | {o['delta_v']:+.4f} |"
             )
+
+    if report.get("by_condition_and_batch"):
+        all_batches = sorted({b for cmap in report["by_condition_and_batch"].values() for b in cmap})
+        lines.extend(["", "## 3b. Per-Batch & Prior-Normalized Breakdown", ""])
+        for batch_name in all_batches:
+            lines.extend([
+                f"### Batch: `{batch_name}`",
+                "",
+                "| Condition | N | POA_F(T) | POA_F(T0) | Δ_order | Norm Δ_order [95% CI] | Agg Norm Δ_order | V_F(T) | V_F(T0) | Δ_V | Norm Δ_V [95% CI] | Agg Norm Δ_V |",
+                "|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---:|",
+            ])
+            for cond, cmap in report["by_condition_and_batch"].items():
+                if batch_name not in cmap:
+                    continue
+                s = cmap[batch_name]
+                if s["norm_delta_order"] is not None and s["norm_delta_order_ci_95"] is not None:
+                    nlo, nhi = s["norm_delta_order_ci_95"]
+                    norm_ord_str = f"{s['norm_delta_order']:+.4f} [{nlo:+.4f},{nhi:+.4f}]"
+                else:
+                    norm_ord_str = "N/A"
+                if s["norm_delta_v"] is not None and s["norm_delta_v_ci_95"] is not None:
+                    vlo, vhi = s["norm_delta_v_ci_95"]
+                    norm_v_str = f"{s['norm_delta_v']:+.4f} [{vlo:+.4f},{vhi:+.4f}]"
+                else:
+                    norm_v_str = "N/A"
+                agg_ord_str = f"{s['agg_norm_delta_order']:+.4f}" if s["agg_norm_delta_order"] is not None else "N/A"
+                agg_v_str = f"{s['agg_norm_delta_v']:+.4f}" if s["agg_norm_delta_v"] is not None else "N/A"
+                lines.append(
+                    f"| `{cond}` | {s['n_order_tasks']} | {s['poa_f']:.4f} | {s['poa_f_t0']:.4f} | "
+                    f"{s['delta_order']:+.4f} | {norm_ord_str} | {agg_ord_str} | "
+                    f"{s['v_f']:.4f} | {s['v_f_t0']:.4f} | {s['delta_v']:+.4f} | {norm_v_str} | {agg_v_str} |"
+                )
+            lines.append("")
+
+        batch_obs_all = report.get("by_condition_batch_and_observer", {})
+        if "batch2_natural" in all_batches and batch_obs_all:
+            lines.extend([
+                "### Per-Observer Breakdown (`batch2_natural`)",
+                "",
+                "| Condition | Observer | N_ord | POA_F(T) | POA_F(T0) | Δ_order | Norm Δ_order | V_F(T) | V_F(T0) | Δ_V | Norm Δ_V |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for cond, bmap in batch_obs_all.items():
+                for obs_name, o in bmap.get("batch2_natural", {}).items():
+                    no_s = f"{o['norm_delta_order']:+.4f}" if o["norm_delta_order"] is not None else "N/A"
+                    nv_s = f"{o['norm_delta_v']:+.4f}" if o["norm_delta_v"] is not None else "N/A"
+                    lines.append(
+                        f"| `{cond}` | `{obs_name}` | {o['n_order_tasks']} | {o['poa_f']:.4f} | {o['poa_f_t0']:.4f} | "
+                        f"{o['delta_order']:+.4f} | {no_s} | {o['v_f']:.4f} | {o['v_f_t0']:.4f} | {o['delta_v']:+.4f} | {nv_s} |"
+                    )
+            lines.append("")
 
     if report.get("paired_significance"):
         lines.extend(["", "## 4. Paired Significance Tests", "", "```json", json.dumps(report["paired_significance"], indent=2), "```"])
