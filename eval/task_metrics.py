@@ -80,8 +80,28 @@ def _p90(values: list[int]) -> int:
     return ordered[idx]
 
 
+def _classify_failure_mode(row: dict[str, Any], cloud_trace: dict[str, Any]) -> str | None:
+    """Classify a failed trace into budget exhaustion, graceful abstention, wrong execution, or other."""
+    if row["passed"]:
+        return None
+    if row.get("failed_due_to_budget") or (row.get("denial_counts") or {}).get("BUDGET_EXCEEDED", 0) > 0:
+        return "budget_exhausted"
+    actions = [str(s.get("action") or "") for s in (cloud_trace.get("steps") or [])]
+    has_page_action = any(
+        tok in act
+        for act in actions
+        for tok in ("click(", "fill(", "combined_item_action", "combined_fill_and_submit")
+    )
+    has_user_msg = any("send_msg_to_user" in act for act in actions)
+    if has_user_msg and not has_page_action:
+        return "graceful_abstention"
+    if has_page_action:
+        return "wrong_execution"
+    return "other_incomplete"
+
+
 def _aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute summary statistics (incl. Wilson 95% CI and clustered bootstrap CI) over `result.json` rows."""
+    """Compute summary statistics (incl. Wilson 95% CI, clustered bootstrap CI, and failure breakdown)."""
     n = len(rows)
     n_pass = sum(1 for r in rows if r["passed"])
     steps = [int(r["steps"]) for r in rows]
@@ -89,11 +109,15 @@ def _aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     spent = [int(r.get("budget_spent", 0)) for r in rows]
     budget_fails = sum(1 for r in rows if r.get("failed_due_to_budget"))
     denial_counts: dict[str, int] = {}
+    failure_breakdown: dict[str, int] = {}
     task_clusters: dict[str, list[float]] = {}
     repeats_seen: set[int] = set()
     for r in rows:
         for code, count in (r.get("denial_counts") or {}).items():
             denial_counts[str(code)] = denial_counts.get(str(code), 0) + int(count)
+        fmode = r.get("failure_mode")
+        if fmode is not None:
+            failure_breakdown[str(fmode)] = failure_breakdown.get(str(fmode), 0) + 1
         tid = str(r["task_id"])
         task_clusters.setdefault(tid, []).append(1.0 if r["passed"] else 0.0)
         repeats_seen.add(int(r.get("repeat_idx", 0)))
@@ -113,6 +137,7 @@ def _aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "max_budget_spent": max(spent, default=0),
         "budget_exceeded_failure_rate": round(budget_fails / max(1, n), 4),
         "denial_counts": dict(sorted(denial_counts.items())),
+        "failure_breakdown": dict(sorted(failure_breakdown.items())),
     }
     if len(task_clusters) >= 2:
         cb = clustered_bootstrap_ci(task_clusters)
@@ -162,8 +187,10 @@ def compute_task_metrics(
         if not result_path.exists():
             raise FileNotFoundError(f"Missing result.json in {trace_dir}")
         row = json.loads(result_path.read_text(encoding="utf-8"))
+        cloud_trace = json.loads((trace_dir / "cloud_trace.json").read_text(encoding="utf-8"))
         rep_idx, _cond, _tid = parse_trace_location(trace_dir)
         row.setdefault("repeat_idx", rep_idx)
+        row["failure_mode"] = _classify_failure_mode(row, cloud_trace)
         rows.append(row)
 
     cond_order = list(conditions) if conditions else sorted({str(r["condition"]) for r in rows})

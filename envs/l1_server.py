@@ -205,49 +205,69 @@ class L1StateManager:
 
 
 def render_table_page(task: dict[str, Any]) -> str:
-    """Render the full-DOM HTML table page for an L1 task."""
+    """Render the full-DOM HTML table page for an L1 task (supports multiple private columns)."""
     spec = DOMAIN_SPECS[task["domain"]]
     tmpl = _load_template("table_page.html")
     records = task["records"]
-    attr = task["private_attr"]
-    values = [float(r["private"][attr]) for r in records]
-    min_val, max_val = min(values), max(values)
-    span = max(max_val - min_val, 1e-6)
+    primary_attr = task["private_attr"]
+    private_attrs = list(task.get("private_attrs") or [primary_attr])
+    private_labels = dict(task.get("private_labels") or {primary_attr: spec.private_label})
     n_records = len(records)
+
+    attr_stats: dict[str, tuple[float, float, dict[int, int]]] = {}
+    for attr in private_attrs:
+        values = [float(r["private"][attr]) for r in records]
+        min_val, max_val = min(values), max(values)
+        span = max(max_val - min_val, 1e-6)
+        ranked_indices = sorted(range(n_records), key=lambda i: values[i], reverse=True)
+        rank_by_row = {row_i: r_pos for r_pos, row_i in enumerate(ranked_indices)}
+        attr_stats[attr] = (min_val, span, rank_by_row)
 
     header_cells = "\n          ".join(
         f"<th>{html.escape(col.replace('_', ' ').title())}</th>"
         for col in task["public_columns"]
     )
+    private_header_cells = "\n          ".join(
+        f"<th>{html.escape(private_labels.get(a, a.replace('_', ' ').title()))}</th>"
+        for a in private_attrs
+    )
 
     body_rows: list[str] = []
-    for rank_idx, rec in enumerate(records):
+    for row_idx, rec in enumerate(records):
         eid = rec["entity_id"]
-        val = float(rec["private"][attr])
-        norm = (val - min_val) / span
-        bar_pct = round(15.0 + norm * 85.0, 1)
-        row_height = int(round(40 + norm * 24))
-        if rank_idx < n_records / 3:
-            tier_cls = "tier-high"
-        elif rank_idx < (2 * n_records) / 3:
-            tier_cls = "tier-mid"
-        else:
-            tier_cls = "tier-low"
+        prim_val = float(rec["private"][primary_attr])
+        prim_min, prim_span, _ = attr_stats[primary_attr]
+        prim_norm = (prim_val - prim_min) / prim_span
+        row_height = int(round(40 + prim_norm * 24))
 
         pub_cells = "".join(
             f'<td data-public-attr="{html.escape(col)}">{html.escape(str(rec["public"][col]))}</td>'
             for col in task["public_columns"]
         )
-        formatted_val = _format_currency(val)
-        priv_cell = (
-            f'<td class="private-cell" data-private-attr="{html.escape(attr)}" '
-            f'data-private-value="{val:.2f}">'
-            f'<span class="private-badge {tier_cls}" data-render-color="1" '
-            f'data-render-length="1">{html.escape(formatted_val)}</span>'
-            f'<div class="private-bar-track" data-render-bar="1">'
-            f'<div class="private-bar-fill" style="width: {bar_pct}%"></div></div>'
-            f"</td>"
-        )
+        priv_cells_list: list[str] = []
+        for attr in private_attrs:
+            val = float(rec["private"][attr])
+            min_val, span, rank_by_row = attr_stats[attr]
+            norm = (val - min_val) / span
+            bar_pct = round(15.0 + norm * 85.0, 1)
+            attr_rank = rank_by_row[row_idx]
+            if attr_rank < n_records / 3:
+                tier_cls = "tier-high"
+            elif attr_rank < (2 * n_records) / 3:
+                tier_cls = "tier-mid"
+            else:
+                tier_cls = "tier-low"
+            formatted_val = _format_currency(val)
+            priv_cells_list.append(
+                f'<td class="private-cell" data-private-attr="{html.escape(attr)}" '
+                f'data-private-value="{val:.2f}">'
+                f'<span class="private-badge {tier_cls}" data-render-color="1" '
+                f'data-render-length="1">{html.escape(formatted_val)}</span>'
+                f'<div class="private-bar-track" data-render-bar="1">'
+                f'<div class="private-bar-fill" style="width: {bar_pct}%"></div></div>'
+                f"</td>"
+            )
+        priv_cells = "".join(priv_cells_list)
         actions_cell = (
             f'<td class="actions-cell">'
             f'<button type="button" class="primary-btn" data-action="{html.escape(spec.primary_action)}" '
@@ -261,11 +281,11 @@ def render_table_page(task: dict[str, Any]) -> str:
             f"</td>"
         )
         row_html = (
-            f'<tr data-entity-id="{html.escape(eid)}" data-rank-index="{rank_idx}" '
+            f'<tr data-entity-id="{html.escape(eid)}" data-rank-index="{row_idx}" '
             f'data-render-height="1" style="height: {row_height}px">'
             f'<td><input type="checkbox" class="row-select" aria-label="Select row" '
             f'data-action="select" value="{html.escape(eid)}"></td>'
-            f"{pub_cells}{priv_cell}{actions_cell}</tr>"
+            f"{pub_cells}{priv_cells}{actions_cell}</tr>"
         )
         body_rows.append(row_html)
 
@@ -277,8 +297,8 @@ def render_table_page(task: dict[str, Any]) -> str:
         n_entities=str(task["n_entities"]),
         unit=html.escape(spec.unit),
         resource_id=html.escape(task["resource_id"]),
-        private_attr=html.escape(attr),
-        private_label=html.escape(spec.private_label),
+        private_attr=html.escape(primary_attr),
+        private_header_cells=private_header_cells,
         bulk_action=html.escape(spec.bulk_action),
         bulk_action_label=html.escape(spec.bulk_action_label),
         header_cells=header_cells,

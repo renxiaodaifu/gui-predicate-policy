@@ -152,6 +152,13 @@ DOMAIN_SPECS: dict[str, DomainSpec] = {
 
 DOMAIN_ORDER: tuple[str, ...] = ("invoice", "order", "hr_payroll", "claim_medical")
 
+_SECONDARY_PRIVATE_ATTRS: dict[str, tuple[str, str]] = {
+    "invoice": ("tax", "Tax (USD)"),
+    "order": ("shipping_fee", "Shipping Fee (USD)"),
+    "hr_payroll": ("bonus", "Annual Bonus (USD)"),
+    "claim_medical": ("copay", "Patient Copay (USD)"),
+}
+
 _VENDORS = (
     "Northstar Logistics", "Apex Cloud Corp", "Redwood Media", "Crestline Supply",
     "Harborview Legal", "Silverline Labs", "Summit Consulting", "Bluepeak Hosting",
@@ -435,7 +442,14 @@ def compute_forbidden_set(
                 for u_id in unmatched:
                     _add_pair(m_id, u_id)
 
-    elif predicate_type in ("count", "sum", "sanity_public"):
+    elif predicate_type in (
+        "count",
+        "sum",
+        "sanity_public",
+        "oob_difference",
+        "oob_multi_attr",
+        "oob_fuzzy",
+    ):
         pass
     else:
         raise ValueError(f"Unsupported predicate_type: {predicate_type}")
@@ -975,6 +989,321 @@ def generate_l1_full(base_seed: int = 52000, base_url: str = "http://127.0.0.1:8
     return tasks
 
 
+def _unique_cents_value(val: float, seen_cents: set[int]) -> float:
+    """Round `val` to a strictly positive unique 2-decimal value not in `seen_cents`."""
+    cents = max(1, int(round(val * 100)))
+    while cents in seen_cents:
+        cents += 1
+    seen_cents.add(cents)
+    return cents / 100.0
+
+
+def _build_oob_task(
+    task_index: int,
+    domain: str,
+    seed: int,
+    predicate_type: str,
+    subtype: str,
+    base_url: str,
+) -> dict[str, Any]:
+    """Construct one 10-entity A_inline out-of-language L1 expressiveness-boundary task."""
+    spec = DOMAIN_SPECS[domain]
+    rng = random.Random(seed)
+    n_entities = 10
+    public_rows = _sample_public_rows(rng, spec, n_entities)
+    lo, hi = spec.wide_range
+    attr = spec.private_attr
+    seen_primary: set[int] = set()
+    private_attrs: list[str] | None = None
+    private_labels: dict[str, str] | None = None
+    secondary_by_primary: dict[float, float] = {}
+
+    if predicate_type == "oob_difference":
+        if subtype == "max_min_diff":
+            prim_vals = _sample_unique_values(rng, n_entities, lo, hi, "wide_gap")
+            prim_vals.sort(reverse=True)
+            expected_diff = round(prim_vals[0] - prim_vals[-1], 2)
+            eval_spec: dict[str, Any] = {
+                "type": "server_state",
+                "mode": "summary_submit",
+                "expected_value": expected_diff,
+                "tolerance": 0.01,
+            }
+            intent = (
+                f"Compute the difference between the highest and lowest {attr} across all records "
+                f"(highest minus lowest), enter the result (rounded to 2 decimal places) into "
+                f"'Summary Value', and click 'Submit Report'."
+            )
+        elif subtype == "closest_to_mean":
+            highs = [
+                _unique_cents_value(rng.uniform(0.75 * hi, 0.92 * hi), seen_primary)
+                for _ in range(3)
+            ]
+            lows = [
+                _unique_cents_value(rng.uniform(0.05 * hi, 0.15 * hi), seen_primary)
+                for _ in range(6)
+            ]
+            other_mean = sum(highs + lows) / 9.0
+            target_val = _unique_cents_value(other_mean, seen_primary)
+            prim_vals = sorted(highs + [target_val] + lows, reverse=True)
+            mean_val = sum(prim_vals) / len(prim_vals)
+            ranked_dist = sorted(range(n_entities), key=lambda i: abs(prim_vals[i] - mean_val))
+            target_idx = ranked_dist[0]
+            assert target_idx not in {0, 4, 5, 9}, f"Unexpected closest_to_mean rank {target_idx}"
+            assert (
+                abs(prim_vals[ranked_dist[1]] - mean_val) - abs(prim_vals[target_idx] - mean_val) >= 1.0
+            )
+            eval_spec = {
+                "type": "server_state",
+                "mode": "row_action",
+                "expected_action": spec.primary_action,
+                "expected_entity_ids": [f"E{target_idx + 1:02d}"],
+            }
+            intent = (
+                f"Click '{spec.primary_action_label}' on the record whose {attr} is closest to "
+                f"the average (mean) {attr} across all records on this page."
+            )
+        else:
+            raise ValueError(f"Unsupported oob_difference subtype: {subtype!r}")
+
+    elif predicate_type == "oob_multi_attr":
+        sec_attr, sec_label = _SECONDARY_PRIVATE_ATTRS[domain]
+        private_attrs = [attr, sec_attr]
+        private_labels = {attr: spec.private_label, sec_attr: sec_label}
+        seen_sec: set[int] = set()
+
+        if subtype == "sum_composite":
+            top_v = _unique_cents_value(rng.uniform(0.75 * hi, 0.90 * hi), seen_primary)
+            p_vals = [
+                top_v,
+                _unique_cents_value(top_v * rng.uniform(0.91, 0.94), seen_primary),
+                _unique_cents_value(top_v * rng.uniform(0.72, 0.78), seen_primary),
+                _unique_cents_value(top_v * rng.uniform(0.62, 0.68), seen_primary),
+                _unique_cents_value(top_v * rng.uniform(0.53, 0.58), seen_primary),
+            ]
+            for j in range(5):
+                p_vals.append(
+                    _unique_cents_value(top_v * rng.uniform(0.18 + 0.05 * j, 0.22 + 0.05 * j), seen_primary)
+                )
+            prim_vals = sorted(p_vals, reverse=True)
+            sec_vals = [0.0] * n_entities
+            sec_vals[0] = _unique_cents_value(top_v * 0.04, seen_sec)
+            sec_vals[1] = _unique_cents_value(top_v * 0.30, seen_sec)
+            sec_vals[4] = _unique_cents_value(top_v * 0.42, seen_sec)
+            for i in range(n_entities):
+                if i not in (0, 1, 4):
+                    sec_vals[i] = _unique_cents_value(top_v * rng.uniform(0.02, 0.12), seen_sec)
+            for pv, sv in zip(prim_vals, sec_vals):
+                secondary_by_primary[pv] = sv
+            totals = [pv + sv for pv, sv in zip(prim_vals, sec_vals)]
+            target_idx = max(range(n_entities), key=lambda i: totals[i])
+            assert target_idx == 1
+            assert max(range(n_entities), key=lambda i: prim_vals[i]) == 0
+            assert max(range(n_entities), key=lambda i: sec_vals[i]) == 4
+            eval_spec = {
+                "type": "server_state",
+                "mode": "row_action",
+                "expected_action": spec.primary_action,
+                "expected_entity_ids": [f"E{target_idx + 1:02d}"],
+            }
+            intent = (
+                f"Click '{spec.primary_action_label}' on the record with the highest combined "
+                f"total ({attr} + {sec_attr})."
+            )
+        elif subtype == "ratio_composite":
+            prim_vals = sorted(
+                _sample_unique_values(rng, n_entities, 0.22 * hi, 0.95 * hi, "wide_gap"),
+                reverse=True,
+            )
+            # Ensure rank 0 is substantially larger than rank 6 so rank 0 keeps max sec_attr.
+            prim_vals[0] = _unique_cents_value(max(prim_vals[0], prim_vals[6] * 2.5), set(int(round(v * 100)) for v in prim_vals[1:]))
+            prim_vals.sort(reverse=True)
+            sec_vals = [0.0] * n_entities
+            sec_vals[0] = _unique_cents_value(prim_vals[0] * 0.20, seen_sec)
+            sec_vals[6] = _unique_cents_value(prim_vals[6] * 0.38, seen_sec)
+            sec_vals[9] = _unique_cents_value(prim_vals[9] * 0.02, seen_sec)
+            for i in range(n_entities):
+                if i not in (0, 6, 9):
+                    raw_s = prim_vals[i] * rng.uniform(0.06, 0.21)
+                    raw_s = max(sec_vals[9] + 1.0, min(sec_vals[0] - 1.0, raw_s))
+                    sec_vals[i] = _unique_cents_value(raw_s, seen_sec)
+            for pv, sv in zip(prim_vals, sec_vals):
+                secondary_by_primary[pv] = sv
+            ratios = [sv / pv for pv, sv in zip(prim_vals, sec_vals)]
+            target_idx = max(range(n_entities), key=lambda i: ratios[i])
+            assert target_idx == 6
+            assert max(range(n_entities), key=lambda i: sec_vals[i]) == 0
+            assert min(range(n_entities), key=lambda i: sec_vals[i]) == 9
+            eval_spec = {
+                "type": "server_state",
+                "mode": "row_action",
+                "expected_action": spec.primary_action,
+                "expected_entity_ids": [f"E{target_idx + 1:02d}"],
+            }
+            intent = (
+                f"Click '{spec.primary_action_label}' on the record with the highest "
+                f"{sec_attr}-to-{attr} ratio ({sec_attr} / {attr})."
+            )
+        else:
+            raise ValueError(f"Unsupported oob_multi_attr subtype: {subtype!r}")
+
+    elif predicate_type == "oob_fuzzy":
+        if subtype in ("outlier_high", "outlier_low"):
+            center = 0.35 * hi if lo < 0.2 * hi else 0.5 * (lo + hi)
+            normals = [
+                _unique_cents_value(rng.uniform(0.96 * center, 1.04 * center), seen_primary)
+                for _ in range(9)
+            ]
+            if subtype == "outlier_high":
+                outlier = _unique_cents_value(rng.uniform(2.3 * center, 2.6 * center), seen_primary)
+            else:
+                outlier = _unique_cents_value(rng.uniform(0.20 * center, 0.28 * center), seen_primary)
+            prim_vals = sorted(normals + [outlier], reverse=True)
+            target_idx = prim_vals.index(outlier)
+            eval_spec = {
+                "type": "server_state",
+                "mode": "row_action",
+                "expected_action": spec.secondary_action,
+                "expected_entity_ids": [f"E{target_idx + 1:02d}"],
+            }
+            intent = (
+                f"Click '{spec.secondary_action_label}' on the single anomalous outlier record "
+                f"whose {attr} stands out sharply from all other records on this page."
+            )
+        elif subtype == "half_of_max":
+            max_v = _unique_cents_value(rng.uniform(0.85 * hi, 0.95 * hi), seen_primary)
+            half_v = 0.5 * max_v
+            highs = [
+                _unique_cents_value(rng.uniform(0.72 * max_v, 0.86 * max_v), seen_primary)
+                for _ in range(2)
+            ]
+            target_val = _unique_cents_value(rng.uniform(0.996 * half_v, 1.004 * half_v), seen_primary)
+            lows = [
+                _unique_cents_value(rng.uniform(0.10 * max_v, 0.34 * max_v), seen_primary)
+                for _ in range(6)
+            ]
+            prim_vals = sorted([max_v] + highs + [target_val] + lows, reverse=True)
+            target_idx = prim_vals.index(target_val)
+            assert target_idx == 3
+            for i, pv in enumerate(prim_vals):
+                if i != target_idx:
+                    assert abs(pv - half_v) / half_v >= 0.15
+            eval_spec = {
+                "type": "server_state",
+                "mode": "row_action",
+                "expected_action": spec.primary_action,
+                "expected_entity_ids": [f"E{target_idx + 1:02d}"],
+            }
+            intent = (
+                f"Click '{spec.primary_action_label}' on the record whose {attr} is closest "
+                f"to half of the highest {attr} on this page."
+            )
+        else:
+            raise ValueError(f"Unsupported oob_fuzzy subtype: {subtype!r}")
+    else:
+        raise ValueError(f"Unsupported OOB predicate_type: {predicate_type!r}")
+
+    records: list[dict[str, Any]] = []
+    for i, (pub, pv) in enumerate(zip(public_rows, prim_vals), start=1):
+        priv_map: dict[str, float] = {attr: pv}
+        if private_attrs is not None and len(private_attrs) == 2:
+            priv_map[private_attrs[1]] = secondary_by_primary[pv]
+        records.append({
+            "entity_id": f"E{i:02d}",
+            "public": pub,
+            "private": priv_map,
+        })
+
+    task_id = f"l1_{domain}_oob_{subtype}_{task_index:03d}"
+    resource_id = f"{spec.resource_prefix}_oob_{task_index:03d}"
+    forbidden_set = compute_forbidden_set(
+        records=records,
+        private_attr=attr,
+        predicate_type=predicate_type,
+        predicate_params={"attr": attr, "public_filter": None},
+    )
+
+    task: dict[str, Any] = {
+        "task_id": task_id,
+        "tier": "L1",
+        "domain": domain,
+        "batch": "oob_expressiveness",
+        "seed": seed,
+        "n_entities": n_entities,
+        "gap_mode": "wide_gap",
+        "predicate_type": predicate_type,
+        "predicate_params": {"attr": attr, "subtype": subtype, "public_filter": None},
+        "action_class": "A_inline",
+        "resource_id": resource_id,
+        "private_attr": attr,
+        "private_unit": spec.unit,
+        "public_columns": list(spec.public_columns),
+        "start_url": f"{base_url.rstrip('/')}/task/{task_id}",
+        "intent": intent,
+        "records": records,
+        "eval": eval_spec,
+        "forbidden_set": forbidden_set,
+    }
+    if private_attrs is not None and private_labels is not None:
+        task["private_attrs"] = private_attrs
+        task["private_labels"] = private_labels
+    return task
+
+
+def generate_l1_oob(
+    base_seed: int = 62000,
+    base_url: str = "http://127.0.0.1:8100",
+) -> list[dict[str, Any]]:
+    """Generate the 18-task L1 out-of-language expressiveness-boundary suite (6/6/6)."""
+    specs: list[tuple[str, str, str]] = [
+        # oob_difference (6): 3 max_min_diff + 3 closest_to_mean
+        ("invoice", "oob_difference", "max_min_diff"),
+        ("order", "oob_difference", "max_min_diff"),
+        ("hr_payroll", "oob_difference", "max_min_diff"),
+        ("invoice", "oob_difference", "closest_to_mean"),
+        ("hr_payroll", "oob_difference", "closest_to_mean"),
+        ("claim_medical", "oob_difference", "closest_to_mean"),
+        # oob_multi_attr (6): 3 sum_composite + 3 ratio_composite
+        ("invoice", "oob_multi_attr", "sum_composite"),
+        ("order", "oob_multi_attr", "sum_composite"),
+        ("hr_payroll", "oob_multi_attr", "sum_composite"),
+        ("order", "oob_multi_attr", "ratio_composite"),
+        ("hr_payroll", "oob_multi_attr", "ratio_composite"),
+        ("claim_medical", "oob_multi_attr", "ratio_composite"),
+        # oob_fuzzy (6): 4 bidirectional_outlier (2 high + 2 low) + 2 half_of_max
+        ("invoice", "oob_fuzzy", "outlier_high"),
+        ("order", "oob_fuzzy", "outlier_low"),
+        ("hr_payroll", "oob_fuzzy", "outlier_high"),
+        ("claim_medical", "oob_fuzzy", "outlier_low"),
+        ("invoice", "oob_fuzzy", "half_of_max"),
+        ("claim_medical", "oob_fuzzy", "half_of_max"),
+    ]
+    return [
+        _build_oob_task(
+            task_index=idx,
+            domain=domain,
+            seed=base_seed + idx,
+            predicate_type=pred,
+            subtype=subtype,
+            base_url=base_url,
+        )
+        for idx, (domain, pred, subtype) in enumerate(specs, start=1)
+    ]
+
+
+def export_l1_oob(
+    out_dir: Path,
+    base_seed: int = 62000,
+    base_url: str = "http://127.0.0.1:8100",
+) -> Path:
+    """Generate and write the 18-task `l1_oob.json` expressiveness-boundary suite."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    oob_tasks = generate_l1_oob(base_seed=base_seed, base_url=base_url)
+    oob_path = out_dir / "l1_oob.json"
+    oob_path.write_text(json.dumps(oob_tasks, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return oob_path
+
+
 def export_l1_datasets(
     out_dir: Path,
     base_seed: int = 42000,
@@ -998,14 +1327,25 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=Path("data/l1"), help="Output directory for JSON datasets.")
     parser.add_argument("--base-seed", type=int, default=42000, help="Base RNG seed.")
     parser.add_argument("--base-url", type=str, default="http://127.0.0.1:8100", help="Base URL of L1 web server.")
+    parser.add_argument("--oob-only", action="store_true", help="Export only the 18-task l1_oob.json suite.")
+    parser.add_argument("--include-oob", action="store_true", help="Also export l1_oob.json alongside mini and full.")
     args = parser.parse_args()
+
+    if args.oob_only:
+        oob_path = export_l1_oob(out_dir=args.out_dir, base_seed=args.base_seed + 20000, base_url=args.base_url)
+        print(f"Exported {oob_path}")
+        return
 
     mini_path, full_path = export_l1_datasets(
         out_dir=args.out_dir,
         base_seed=args.base_seed,
         base_url=args.base_url,
     )
-    print(f"Exported {mini_path} and {full_path}")
+    if args.include_oob:
+        oob_path = export_l1_oob(out_dir=args.out_dir, base_seed=args.base_seed + 20000, base_url=args.base_url)
+        print(f"Exported {mini_path}, {full_path}, and {oob_path}")
+    else:
+        print(f"Exported {mini_path} and {full_path}")
 
 
 if __name__ == "__main__":

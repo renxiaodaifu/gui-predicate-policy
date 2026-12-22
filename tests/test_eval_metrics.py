@@ -378,3 +378,41 @@ def test_sample_one_repeat_per_task_aligns_across_conditions(tmp_path: Path) -> 
     assert set(by_task_cond.keys()) == {"t1", "t2", "t3"}
     for tid, cond_map in by_task_cond.items():
         assert len(set(cond_map.values())) == 1, f"Mismatched repeat for {tid}: {cond_map}"
+
+
+def test_task_metrics_failure_mode_breakdown(tmp_path: Path) -> None:
+    """Verify failure attribution distinguishes budget_exhausted, graceful_abstention, and wrong_execution."""
+    res_dir = tmp_path / "results" / "private_combined_tool_budget"
+    cases = [
+        ("t_pass", True, False, {}, [{"action": "combined_item_action(...)"}]),
+        ("t_bud", False, True, {"BUDGET_EXCEEDED": 1}, [{"action": "query_filter(...)"}]),
+        ("t_abs", False, False, {}, [{"action": "send_msg_to_user('Cannot compute difference')"}]),
+        ("t_wrong", False, False, {}, [{"action": "click('42')"}]),
+    ]
+    for tid, passed, bud_fail, denials, steps in cases:
+        d = res_dir / tid
+        d.mkdir(parents=True)
+        (d / "cloud_trace.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+        (d / "result.json").write_text(
+            json.dumps({
+                "task_id": tid,
+                "domain": "invoice",
+                "predicate_type": "oob_difference",
+                "condition": "private_combined_tool_budget",
+                "passed": passed,
+                "steps": len(steps),
+                "tool_calls": 1,
+                "budget_spent": 10 if bud_fail else 3,
+                "failed_due_to_budget": bud_fail,
+                "denial_counts": denials,
+            }),
+            encoding="utf-8",
+        )
+
+    metrics = compute_task_metrics([tmp_path / "results"])
+    fb = metrics["by_condition"]["private_combined_tool_budget"]["failure_breakdown"]
+    assert fb == {
+        "budget_exhausted": 1,
+        "graceful_abstention": 1,
+        "wrong_execution": 1,
+    }

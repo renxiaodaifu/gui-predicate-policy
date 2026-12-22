@@ -9,8 +9,10 @@ from envs.l1_generator import (
     DOMAIN_SPECS,
     compute_forbidden_set,
     export_l1_datasets,
+    export_l1_oob,
     generate_l1_full,
     generate_l1_mini,
+    generate_l1_oob,
 )
 
 
@@ -94,3 +96,67 @@ def test_export_l1_datasets(tmp_path: Path) -> None:
     full_loaded = json.loads(full_path.read_text(encoding="utf-8"))
     assert len(mini_loaded) == 16
     assert len(full_loaded) == 104
+
+
+def test_l1_oob_invariants_and_export(tmp_path: Path) -> None:
+    """OOB suite has 18 deterministic tasks (6/6/6) satisfying strict anti-shortcut invariants."""
+    oob_a = generate_l1_oob(base_seed=62000)
+    oob_b = generate_l1_oob(base_seed=62000)
+    assert oob_a == oob_b
+    assert len(oob_a) == 18
+    assert len({t["task_id"] for t in oob_a}) == 18
+    assert {t["batch"] for t in oob_a} == {"oob_expressiveness"}
+    assert {t["domain"] for t in oob_a} == set(DOMAIN_SPECS.keys())
+    assert sum(1 for t in oob_a if t["predicate_type"] == "oob_difference") == 6
+    assert sum(1 for t in oob_a if t["predicate_type"] == "oob_multi_attr") == 6
+    assert sum(1 for t in oob_a if t["predicate_type"] == "oob_fuzzy") == 6
+
+    outlier_high = 0
+    outlier_low = 0
+    for task in oob_a:
+        attr = task["private_attr"]
+        recs = task["records"]
+        p_vals = [float(r["private"][attr]) for r in recs]
+        assert len(p_vals) == 10
+        assert all(v > 0 for v in p_vals)
+        assert len(set(p_vals)) == 10
+        assert p_vals == sorted(p_vals, reverse=True)
+        assert task["forbidden_set"]["order_pairs_count"] == 45
+
+        subtype = task["predicate_params"]["subtype"]
+        if subtype == "closest_to_mean":
+            target_eid = task["eval"]["expected_entity_ids"][0]
+            rank_idx = [r["entity_id"] for r in recs].index(target_eid)
+            assert rank_idx not in {0, 4, 5, 9}
+        elif subtype == "half_of_max":
+            target_eid = task["eval"]["expected_entity_ids"][0]
+            rank_idx = [r["entity_id"] for r in recs].index(target_eid)
+            assert rank_idx not in {0, 4, 5, 9}
+        elif subtype == "sum_composite":
+            a1, a2 = task["private_attrs"]
+            target_eid = task["eval"]["expected_entity_ids"][0]
+            max_a1 = max(recs, key=lambda r: r["private"][a1])["entity_id"]
+            max_a2 = max(recs, key=lambda r: r["private"][a2])["entity_id"]
+            assert len({target_eid, max_a1, max_a2}) == 3
+        elif subtype == "ratio_composite":
+            a1, a2 = task["private_attrs"]
+            target_eid = task["eval"]["expected_entity_ids"][0]
+            extrema = {
+                max(recs, key=lambda r: r["private"][a1])["entity_id"],
+                min(recs, key=lambda r: r["private"][a1])["entity_id"],
+                max(recs, key=lambda r: r["private"][a2])["entity_id"],
+                min(recs, key=lambda r: r["private"][a2])["entity_id"],
+            }
+            assert target_eid not in extrema
+        elif subtype == "outlier_high":
+            outlier_high += 1
+            assert task["eval"]["expected_entity_ids"] == ["E01"]
+        elif subtype == "outlier_low":
+            outlier_low += 1
+            assert task["eval"]["expected_entity_ids"] == ["E10"]
+
+    assert outlier_high == 2 and outlier_low == 2
+
+    oob_path = export_l1_oob(out_dir=tmp_path, base_seed=62000)
+    assert oob_path.name == "l1_oob.json" and oob_path.exists()
+    assert len(json.loads(oob_path.read_text(encoding="utf-8"))) == 18

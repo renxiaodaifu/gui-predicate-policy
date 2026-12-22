@@ -141,3 +141,55 @@ def test_playwright_dom_hooks_and_interactions() -> None:
             assert _http_get_json(f"{server.base_url}/api/state/{nav_task['task_id']}")["passed"] is True
 
             browser.close()
+
+
+def test_playwright_oob_multi_attr_extraction_and_masking() -> None:
+    """Verify multi-private-column OOB page renders both attrs and middleware masks both cleanly."""
+    import contextlib
+    import sys
+    from pathlib import Path
+
+    from playwright.sync_api import sync_playwright
+
+    from envs.l1_generator import generate_l1_oob
+    from middleware.dom_engine import extract_and_transform_page
+    from middleware.rule_loader import RuleRegistry, load_condition_config
+    from middleware.state_store import PrivateStateStore
+
+    configs_dir = Path(__file__).resolve().parent.parent / "configs"
+    oob_tasks = generate_l1_oob(base_seed=62000)
+    multi_task = next(t for t in oob_tasks if t["predicate_type"] == "oob_multi_attr")
+    attr1, attr2 = multi_task["private_attrs"]
+
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
+
+    with L1WebServer(tasks=[multi_task], host="127.0.0.1", port=0) as server:
+        with pw_ctx as pw:
+            browser = pw.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"{server.base_url}/task/{multi_task['task_id']}")
+
+            assert page.locator(f'td[data-private-attr="{attr1}"]').count() == 10
+            assert page.locator(f'td[data-private-attr="{attr2}"]').count() == 10
+
+            registry = RuleRegistry.from_dir(configs_dir / "rules")
+            rule = registry.match(page.url)
+            assert rule is not None and rule.page_kind == "table"
+            cfg = load_condition_config(configs_dir / "conditions.yaml", "private_basic_tool_budget")
+            store = PrivateStateStore()
+            extract_and_transform_page(page, rule, store, cfg, shuffle_seed=42)
+
+            assert set(store.private_attrs) == {attr1, attr2}
+            assert len(store.items) == 10
+            for item in store.items:
+                assert attr1 in item.private_values and attr2 in item.private_values
+            visible_text = page.locator("tbody").inner_text()
+            for rec in multi_task["records"]:
+                for val in rec["private"].values():
+                    assert f"${val:,.2f}" not in visible_text
+            browser.close()
