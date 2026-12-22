@@ -250,7 +250,7 @@ def build_router_and_store(
         private_attrs=frozenset({snapshot.private_attr}),
         item_ids=frozenset(ordered_item_ids),
         valid_bids=frozenset(),
-        allow_item_actions=False,
+        allow_item_actions=True,
         public_records=tuple(public_records),
     )
 
