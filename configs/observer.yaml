@@ -5,6 +5,9 @@ api:
 
 agent:
   name: qwen
+  base_url_env: AGENT_API_BASE
+  api_key_env: AGENT_API_KEY
+  model_env: AGENT_MODEL
   model: qwen3.8-flash
   temperature: 0
   reasoning_effort: low

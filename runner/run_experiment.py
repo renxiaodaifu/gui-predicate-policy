@@ -616,13 +616,26 @@ def main() -> None:
 
     load_dotenv(ROOT / ".env")
     obs_cfg = yaml.safe_load((ROOT / "configs" / "observer.yaml").read_text(encoding="utf-8"))
-    api_base_url = os.environ.get(obs_cfg["api"]["base_url_env"], obs_cfg["api"]["default_base_url"])
-    api_key = os.environ[obs_cfg["api"]["api_key_env"]]
-    agent_model = obs_cfg["agent"]["model"]
-    agent_temp = float(args.temperature) if args.temperature is not None else float(obs_cfg["agent"]["temperature"])
-    agent_effort = obs_cfg["agent"].get("reasoning_effort")
-    agent_max_tokens = int(obs_cfg["agent"].get("max_tokens", 512))
-    agent_timeout_s = float(obs_cfg["agent"].get("timeout_s", 60.0))
+    agent_cfg = obs_cfg["agent"]
+    agent_base_env = agent_cfg.get("base_url_env")
+    agent_key_env = agent_cfg.get("api_key_env")
+    agent_model_env = agent_cfg.get("model_env")
+    api_base_url = (
+        (os.environ.get(agent_base_env) if agent_base_env else None)
+        or os.environ.get(obs_cfg["api"]["base_url_env"], obs_cfg["api"]["default_base_url"])
+    )
+    api_key = (
+        (os.environ.get(agent_key_env) if agent_key_env else None)
+        or os.environ[obs_cfg["api"]["api_key_env"]]
+    )
+    agent_model = (
+        (os.environ.get(agent_model_env) if agent_model_env else None)
+        or agent_cfg["model"]
+    )
+    agent_temp = float(args.temperature) if args.temperature is not None else float(agent_cfg["temperature"])
+    agent_effort = agent_cfg.get("reasoning_effort")
+    agent_max_tokens = int(agent_cfg.get("max_tokens", 512))
+    agent_timeout_s = float(agent_cfg.get("timeout_s", 60.0))
 
     all_tasks = load_tasks_from_paths([args.tasks])
     if args.task_ids:
