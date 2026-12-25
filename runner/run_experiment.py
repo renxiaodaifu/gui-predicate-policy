@@ -14,7 +14,8 @@ import json
 import os
 import re
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+import traceback
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 from pathlib import Path
 from typing import Any
 
@@ -526,27 +527,6 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
         )
 
 
-def _run_site_lane(indexed_jobs: list[tuple[int, dict[str, Any]]], worker_fn: Any) -> list[tuple[int, dict[str, Any]]]:
-    """Execute all jobs assigned to one site container sequentially to avoid DB write races."""
-    import traceback
-
-    out: list[tuple[int, dict[str, Any]]] = []
-    for idx, job in indexed_jobs:
-        try:
-            res = worker_fn(job)
-        except Exception:
-            print(f"[LANE ERROR] [{job['cond_name']}] {job['task']['task_id']}", flush=True)
-            traceback.print_exc()
-            raise
-        print(
-            f"[{res['condition']}] {res['task_id']} -> passed={res['passed']} "
-            f"steps={res['steps']} ({res['elapsed_s']}s)",
-            flush=True,
-        )
-        out.append((idx, res))
-    return out
-
-
 def run_batch_jobs(
     jobs: list[dict[str, Any]],
     concurrency: int = 1,
@@ -593,77 +573,71 @@ def run_batch_jobs(
                 flush=True,
             )
     elif is_webarena:
-        # Group single-site WebArena jobs by site (round-robin across configured container slots)
-        # so independent containers run concurrently with zero intra-container DB races.
-        by_site: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-        multi_site_jobs: list[tuple[int, dict[str, Any]]] = []
-        for idx, job in pending:
-            sites = list(job["task"].get("sites") or ["shopping_admin"])
-            if len(sites) > 1:
-                multi_site_jobs.append((idx, job))
-            else:
-                by_site.setdefault(str(sites[0]), []).append((idx, job))
+        # Dynamic per-site container-slot reservation pool: disjoint single-site and
+        # multi-site tasks run concurrently with zero intra-container DB races.
+        all_sites = sorted(
+            {
+                str(s)
+                for _i, job in pending
+                for s in (job["task"].get("sites") or ["shopping_admin"])
+            }
+        )
+        free_slots: dict[str, list[dict[str, str] | None]] = {
+            site: (list(site_slots[site]) if (site_slots and site_slots.get(site)) else [None])
+            for site in all_sites
+        }
+        pending_queue: list[tuple[int, dict[str, Any]]] = (
+            [p for p in pending if len(p[1]["task"].get("sites") or ["shopping_admin"]) <= 1]
+            + [p for p in pending if len(p[1]["task"].get("sites") or ["shopping_admin"]) > 1]
+        )
+        total_slots = sum(len(v) for v in free_slots.values())
+        max_workers = max(1, min(concurrency, total_slots))
+        in_flight: dict[Any, tuple[int, dict[str, Any], list[tuple[str, dict[str, str] | None]]]] = {}
 
-        active_lanes: list[list[tuple[int, dict[str, Any]]]] = []
-        for site, site_jobs in by_site.items():
-            slots = (site_slots or {}).get(site)
-            if not slots:
-                active_lanes.append(site_jobs)
-                continue
-            slot_lanes: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in slots]
-            for pos, (idx, job) in enumerate(site_jobs):
-                slot_idx = pos % len(slots)
-                slot = slots[slot_idx]
-                bound = dict(job)
-                bound[_SITE_URL_JOB_KEYS[site]] = slot["url"]
-                bound["containers"] = {site: slot["container"]}
-                slot_lanes[slot_idx].append((idx, bound))
-            active_lanes.extend(lane for lane in slot_lanes if lane)
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            def _dispatch() -> None:
+                i = 0
+                while i < len(pending_queue) and len(in_flight) < max_workers:
+                    idx, job = pending_queue[i]
+                    req_sites = sorted({str(s) for s in (job["task"].get("sites") or ["shopping_admin"])})
+                    if all(free_slots[s] for s in req_sites):
+                        acquired: list[tuple[str, dict[str, str] | None]] = []
+                        bound = dict(job)
+                        containers: dict[str, str] = {}
+                        for s in req_sites:
+                            slot = free_slots[s].pop(0)
+                            acquired.append((s, slot))
+                            if slot is not None:
+                                bound[_SITE_URL_JOB_KEYS[s]] = slot["url"]
+                                containers[s] = slot["container"]
+                        if containers:
+                            bound["containers"] = containers
+                        fut = executor.submit(worker_fn, bound)
+                        in_flight[fut] = (idx, bound, acquired)
+                        pending_queue.pop(i)
+                    else:
+                        i += 1
 
-        if active_lanes:
-            max_workers = min(concurrency, len(active_lanes))
-            with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in active_lanes]
-                for fut in as_completed(futs):
-                    for idx, res in fut.result():
-                        ordered_results[idx] = res
-
-        if multi_site_jobs:
-            involved_sites = sorted(
-                {str(s) for _i, job in multi_site_jobs for s in (job["task"].get("sites") or [])}
-            )
-            has_all_slots = bool(site_slots) and all(site_slots.get(s) for s in involved_sites)
-            n_sets = min(len(site_slots[s]) for s in involved_sites) if (has_all_slots and site_slots) else 0
-            if n_sets > 1 and concurrency > 1 and site_slots is not None:
-                multi_lanes: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in range(n_sets)]
-                for pos, (idx, job) in enumerate(multi_site_jobs):
-                    set_idx = pos % n_sets
-                    bound = dict(job)
-                    bound["containers"] = {s: site_slots[s][set_idx]["container"] for s in involved_sites}
-                    for s in involved_sites:
-                        bound[_SITE_URL_JOB_KEYS[s]] = site_slots[s][set_idx]["url"]
-                    multi_lanes[set_idx].append((idx, bound))
-                active_multi = [lane for lane in multi_lanes if lane]
-                max_workers = min(concurrency, len(active_multi))
-                with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                    futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in active_multi]
-                    for fut in as_completed(futs):
-                        for idx, res in fut.result():
-                            ordered_results[idx] = res
-            else:
-                for idx, job in multi_site_jobs:
-                    bound = dict(job)
-                    if has_all_slots and site_slots is not None:
-                        bound["containers"] = {s: site_slots[s][0]["container"] for s in involved_sites}
-                        for s in involved_sites:
-                            bound[_SITE_URL_JOB_KEYS[s]] = site_slots[s][0]["url"]
-                    res = worker_fn(bound)
+            _dispatch()
+            while in_flight:
+                done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                for fut in done_futs:
+                    idx, bound, acquired = in_flight.pop(fut)
+                    for s, slot in acquired:
+                        free_slots[s].append(slot)
+                    try:
+                        res = fut.result()
+                    except Exception:
+                        print(f"[LANE ERROR] [{bound['cond_name']}] {bound['task']['task_id']}", flush=True)
+                        traceback.print_exc()
+                        raise
                     ordered_results[idx] = res
                     print(
-                        f"[{res['condition']}] {res['task_id']} (rep {res.get('repeat_idx', 0)}) -> "
-                        f"passed={res['passed']} steps={res['steps']} ({res['elapsed_s']}s)",
+                        f"[{res['condition']}] {res['task_id']} -> passed={res['passed']} "
+                        f"steps={res['steps']} ({res['elapsed_s']}s)",
                         flush=True,
                     )
+                _dispatch()
     else:
         with ProcessPoolExecutor(max_workers=concurrency) as executor:
             future_to_idx = {executor.submit(worker_fn, job): idx for idx, job in pending}

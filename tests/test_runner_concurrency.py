@@ -64,16 +64,23 @@ def test_parallel_batch_order_isolation_and_resume(tmp_path: Path) -> None:
 
 
 def _dummy_slot_worker(job: dict[str, Any]) -> dict[str, Any]:
-    """Top-level picklable worker recording the bound container slot and URL."""
+    """Top-level picklable worker recording the bound container slot, URL, and execution window."""
     task = job["task"]
+    start_t = time.perf_counter()
+    delay_s = float(job.get("delay_s", 0.0))
+    if delay_s > 0:
+        time.sleep(delay_s)
+    end_t = time.perf_counter()
     return {
         "task_id": task["task_id"],
         "condition": job["cond_name"],
         "passed": True,
         "steps": 1,
-        "elapsed_s": 0.01,
+        "elapsed_s": round(end_t - start_t, 4),
+        "start_t": start_t,
+        "end_t": end_t,
         "containers": job.get("containers"),
-        "admin_url": job.get("admin_url"),
+        "shop_url": job.get("shop_url"),
         "gitlab_url": job.get("gitlab_url"),
         "reddit_url": job.get("reddit_url"),
     }
@@ -88,14 +95,13 @@ def test_invalid_concurrency_raises() -> None:
 
 
 def test_webarena_multi_slot_dispatch_and_multi_site_sets() -> None:
-    """Verify single-site tasks fan out across site slots and multi-site tasks pair container sets."""
+    """Verify dynamic slot pool runs disjoint single-site and multi-site tasks concurrently without collisions."""
     from runner.run_experiment import run_batch_jobs
 
     site_slots = {
-        "shopping_admin": [
-            {"url": "http://localhost:7780/admin", "container": "sa_1"},
-            {"url": "http://localhost:17780/admin", "container": "sa_2"},
-            {"url": "http://localhost:27780/admin", "container": "sa_3"},
+        "shopping": [
+            {"url": "http://localhost:7770", "container": "shop_1"},
+            {"url": "http://localhost:17770", "container": "shop_2"},
         ],
         "gitlab": [
             {"url": "http://localhost:8023", "container": "gl_1"},
@@ -107,43 +113,56 @@ def test_webarena_multi_slot_dispatch_and_multi_site_sets() -> None:
         ],
     }
     jobs = [
-        {"task": {"task_id": f"sa_{i}", "tier": "L2", "sites": ["shopping_admin"]}, "cond_name": "origin", "trace_dir": f"/tmp/sa_{i}"}
-        for i in range(6)
+        {"task": {"task_id": f"shop_{i}", "tier": "L3", "sites": ["shopping"]}, "cond_name": "origin", "trace_dir": f"/tmp/shop_{i}", "delay_s": 0.25}
+        for i in range(4)
     ] + [
-        {"task": {"task_id": f"gl_rd_{i}", "tier": "L3", "sites": ["gitlab", "reddit"]}, "cond_name": "origin", "trace_dir": f"/tmp/gl_rd_{i}"}
+        {"task": {"task_id": f"gl_rd_{i}", "tier": "L3", "sites": ["gitlab", "reddit"]}, "cond_name": "origin", "trace_dir": f"/tmp/gl_rd_{i}", "delay_s": 0.25}
         for i in range(4)
     ]
 
     results = run_batch_jobs(
         jobs=jobs,
-        concurrency=5,
+        concurrency=6,
         resume=False,
         worker_fn=_dummy_slot_worker,
         site_slots=site_slots,
     )
     assert [r["task_id"] for r in results] == [j["task"]["task_id"] for j in jobs]
-    sa_containers = [r["containers"]["shopping_admin"] for r in results[:6]]
-    assert sa_containers == ["sa_1", "sa_2", "sa_3", "sa_1", "sa_2", "sa_3"]
-    sa_urls = [r["admin_url"] for r in results[:6]]
-    assert sa_urls == [
-        "http://localhost:7780/admin",
-        "http://localhost:17780/admin",
-        "http://localhost:27780/admin",
-        "http://localhost:7780/admin",
-        "http://localhost:17780/admin",
-        "http://localhost:27780/admin",
-    ]
-    multi_pairs = [(r["containers"]["gitlab"], r["containers"]["reddit"]) for r in results[6:]]
-    assert multi_pairs == [("gl_1", "rd_1"), ("gl_2", "rd_2"), ("gl_1", "rd_1"), ("gl_2", "rd_2")]
-    assert [r["gitlab_url"] for r in results[6:]] == [
-        "http://localhost:8023",
-        "http://localhost:18023",
-        "http://localhost:8023",
-        "http://localhost:18023",
-    ]
-    assert [r["reddit_url"] for r in results[6:]] == [
-        "http://localhost:9999",
-        "http://localhost:19999",
-        "http://localhost:9999",
-        "http://localhost:19999",
-    ]
+
+    # All configured containers must be exercised.
+    used_containers = {c for r in results for c in r["containers"].values()}
+    assert used_containers == {"shop_1", "shop_2", "gl_1", "gl_2", "rd_1", "rd_2"}
+
+    # No two tasks with overlapping execution windows may share the same container.
+    for i in range(len(results)):
+        for j in range(i + 1, len(results)):
+            ri, rj = results[i], results[j]
+            overlap = min(ri["end_t"], rj["end_t"]) > max(ri["start_t"], rj["start_t"])
+            if overlap:
+                ci = set(ri["containers"].values())
+                cj = set(rj["containers"].values())
+                assert ci.isdisjoint(cj), f"Container collision between {ri['task_id']} {ci} and {rj['task_id']} {cj}"
+
+    # Disjoint single-site shopping tasks and multi-site gitlab+reddit tasks must overlap in time.
+    shop_res = results[:4]
+    gl_rd_res = results[4:]
+    assert any(
+        min(s["end_t"], m["end_t"]) > max(s["start_t"], m["start_t"])
+        for s in shop_res
+        for m in gl_rd_res
+    ), "Expected disjoint shopping and gitlab+reddit tasks to run concurrently"
+
+    # URLs must match the bound container names.
+    expected_urls = {
+        "shop_1": "http://localhost:7770",
+        "shop_2": "http://localhost:17770",
+        "gl_1": "http://localhost:8023",
+        "gl_2": "http://localhost:18023",
+        "rd_1": "http://localhost:9999",
+        "rd_2": "http://localhost:19999",
+    }
+    for r in shop_res:
+        assert r["shop_url"] == expected_urls[r["containers"]["shopping"]]
+    for r in gl_rd_res:
+        assert r["gitlab_url"] == expected_urls[r["containers"]["gitlab"]]
+        assert r["reddit_url"] == expected_urls[r["containers"]["reddit"]]
