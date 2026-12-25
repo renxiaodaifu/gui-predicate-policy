@@ -12,6 +12,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from playwright.sync_api import Error as PlaywrightError
+
 from middleware.rule_loader import ExperimentConfig
 from middleware.state_store import PrivateStateStore
 from tools.budget import BudgetLedger, BudgetPolicy, check_and_charge
@@ -670,43 +672,49 @@ class ActionRouter:
                 [] if raw_result is None else ([raw_result] if isinstance(raw_result, str) else list(raw_result))
             )
             if matched_ids:
-                action_role = arguments["action_role"]
-                action_text = arguments.get("action_text")
-                for item_id in matched_ids:
-                    item_locator = page.locator(f'[data-item-id="{item_id}"]')
-                    if item_locator.count() == 0:
-                        break
-                    ctrl = (
-                        item_locator.get_by_role(action_role, name=action_text)
-                        if action_text
-                        else item_locator.get_by_role(action_role)
-                    )
-                    if action_role == "checkbox":
-                        target = ctrl.first if ctrl.count() > 0 else item_locator.locator("input[type='checkbox']").first
-                        if target.count() == 0:
-                            continue
-                        target.evaluate("el => { if (!el.checked) el.click(); }")
-                    else:
-                        if ctrl.count() == 0:
-                            continue
-                        ctrl.first.click()
-                        if action_role == "link":
+                try:
+                    action_role = arguments["action_role"]
+                    action_text = arguments.get("action_text")
+                    for item_id in matched_ids:
+                        item_locator = page.locator(f'[data-item-id="{item_id}"]')
+                        if item_locator.count() == 0:
                             break
-                followup_bid = arguments.get("followup_click_bid")
-                if followup_bid is not None:
-                    page.locator(f'[bid="{followup_bid}"]').first.click()
-                page.wait_for_load_state("domcontentloaded")
-                page.wait_for_timeout(300)
+                        ctrl = (
+                            item_locator.get_by_role(action_role, name=action_text)
+                            if action_text
+                            else item_locator.get_by_role(action_role)
+                        )
+                        if action_role == "checkbox":
+                            target = ctrl.first if ctrl.count() > 0 else item_locator.locator("input[type='checkbox']").first
+                            if target.count() == 0:
+                                continue
+                            target.evaluate("el => { if (!el.checked) el.click(); }")
+                        else:
+                            if ctrl.count() == 0:
+                                continue
+                            ctrl.first.click(timeout=5000)
+                            if action_role == "link":
+                                break
+                    followup_bid = arguments.get("followup_click_bid")
+                    if followup_bid is not None:
+                        page.locator(f'[bid="{followup_bid}"]').first.click(timeout=5000)
+                    page.wait_for_load_state("domcontentloaded")
+                    page.wait_for_timeout(300)
+                except PlaywrightError:
+                    pass
             return {"status": "OK"}
 
         if tool_name == "combined_fill_and_submit":
             template = arguments.get("template", "{value}")
             formatted = str(int(raw_result)) if predicate == "count" else f"{float(raw_result):.2f}"
             rendered = template.replace("{value}", formatted)
-            page.locator(f'[bid="{arguments["input_bid"]}"]').first.fill(rendered)
-            page.locator(f'[bid="{arguments["submit_bid"]}"]').first.click()
-            page.wait_for_load_state("domcontentloaded")
-            page.wait_for_timeout(300)
+            try:
+                page.locator(f'[bid="{arguments["input_bid"]}"]').first.fill(rendered, timeout=5000)
+                page.locator(f'[bid="{arguments["submit_bid"]}"]').first.click(timeout=5000)
+                page.wait_for_load_state("domcontentloaded")
+                page.wait_for_timeout(300)
+            except PlaywrightError:
+                pass
             return {"status": "OK"}
 
         raise ValueError(f"Unsupported tool: {tool_name!r}")

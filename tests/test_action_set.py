@@ -480,3 +480,52 @@ def test_combined_and_basic_tools_browsergym_integration(tmp_path: Path) -> None
             val = rec["private"][task_row["private_attr"]]
             assert f"${val:,.2f}" not in cloud_blob
             assert f"{val:.2f}" not in cloud_blob
+
+
+def test_combined_fill_and_submit_invalid_dom_target_returns_ok() -> None:
+    """Verify invalid DOM targets in combined_fill_and_submit return uniform OK without raising."""
+    from playwright.sync_api import sync_playwright
+
+    policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
+    router = ActionRouter(config=_make_config(combined=True, budget=False), policy=policy)
+    store = _sample_store()
+    ctx = PageSchemaContext(
+        resource_id="res_1",
+        public_columns=frozenset({"invoice_no", "status"}),
+        private_attrs=frozenset({"amount"}),
+        item_ids=frozenset({"I1", "I2"}),
+        valid_bids=frozenset({"10", "11", "12"}),
+        allow_item_actions=False,
+        public_records=(
+            {"invoice_no": "INV-1", "status": "Pending"},
+            {"invoice_no": "INV-2", "status": "Pending"},
+        ),
+    )
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(
+            '<a bid="10" href="#">Link</a>'
+            '<input bid="11" type="text" />'
+            '<button bid="12" type="submit" disabled>Submit</button>'
+        )
+        # Non-editable link as input_bid
+        res_link = router.execute(
+            "combined_fill_and_submit",
+            {"query": {"predicate": "sum", "attr": "amount"}, "input_bid": "10", "submit_bid": "12"},
+            ctx,
+            store,
+            page=page,
+        )
+        assert res_link == {"status": "OK"}
+        # Disabled button as submit_bid
+        res_disabled = router.execute(
+            "combined_fill_and_submit",
+            {"query": {"predicate": "count", "attr": "amount", "op": ">", "value": 0}, "input_bid": "11", "submit_bid": "12"},
+            ctx,
+            store,
+            page=page,
+        )
+        assert res_disabled == {"status": "OK"}
+        browser.close()
