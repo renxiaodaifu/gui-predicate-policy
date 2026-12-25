@@ -21,7 +21,9 @@ def test_budget_policy_from_yaml() -> None:
     assert policy.cost_of("nth", {"n": 2}) == 3
     assert policy.cost_of("count", {}) == 3
     assert policy.cost_of("top_k", {"k": 1}) == 3
-    assert policy.cost_of("top_k", {"k": 2}) == 6
+    assert policy.cost_of("top_k", {"k": 2}) == 4
+    assert policy.cost_of("top_k", {"k": 3}) == 5
+    assert policy.cost_of("top_k", {"k": 5}) == 5
     assert policy.cost_of("filter", {}) == 5
     assert policy.cost_of("sum", {}) == 6
 

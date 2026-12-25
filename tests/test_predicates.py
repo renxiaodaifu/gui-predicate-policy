@@ -37,6 +37,9 @@ def test_top_k_and_nth() -> None:
     store = _sample_store()
     assert eval_top_k(store, "amount", k=2, order="desc") == ["I2", "I4"]
     assert eval_top_k(store, "amount", k=1, order="asc") == ["I3"]
+    # Render order: I2 (0, 1200.5), I4 (1, 950.0), I1 (2, 500.0), I3 (3, 300.25)
+    assert eval_top_k(store, "amount", k=2, order="asc") == ["I1", "I3"]
+    assert eval_top_k(store, "amount", k=3, order="asc") == ["I4", "I1", "I3"]
     assert eval_top_k(store, "amount", k=2, order="desc", public_filter={"status": "Pending"}) == ["I4", "I1"]
     assert eval_nth(store, "amount", n=2, order="desc") == "I4"
     assert eval_nth(store, "amount", n=5, order="desc") is None

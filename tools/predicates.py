@@ -81,7 +81,7 @@ def eval_top_k(
     order: str = "desc",
     public_filter: dict[str, str] | None = None,
 ) -> list[str]:
-    """Return opaque `item_id`s of the top-k items ranked by `attr`."""
+    """Return opaque `item_id`s of the top-k items as an unordered set in current page render order."""
     if k < 1:
         raise ValueError(f"k must be >= 1, got {k}")
     if order not in VALID_ORDERS:
@@ -89,7 +89,9 @@ def eval_top_k(
     _require_private_attr(store, attr)
     candidates = _filter_by_public(store, public_filter)
     ranked = sorted(candidates, key=lambda it: it.private_values[attr], reverse=(order == "desc"))
-    return [it.item_id for it in ranked[:k]]
+    selected = ranked[:k]
+    selected.sort(key=lambda it: it.render_index)
+    return [it.item_id for it in selected]
 
 
 def eval_nth(

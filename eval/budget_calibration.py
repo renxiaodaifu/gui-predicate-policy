@@ -258,7 +258,8 @@ def build_router_and_store(
         "cmp": 1,
         "nth": 3,
         "count": 3,
-        "top_k_per_k": 3,
+        "top_k_base": 2,
+        "top_k_cap": 5,
         "filter": 5,
         "sum": 6,
     }
@@ -406,20 +407,16 @@ class BeliefState:
                 self.hi[i] = min(self.hi[i], value_hi)
 
     def apply_top_k(self, order: str, returned_indices: list[int]) -> None:
-        """Update ordered buckets after a `top_k` receipt (returned in ranked order)."""
+        """Update ordered buckets after an unordered-set `top_k` receipt."""
         if not returned_indices:
             return
         ret_set = set(returned_indices)
-        remaining_buckets = [b - ret_set for b in self.buckets if (b - ret_set)]
-        for i in returned_indices:
-            self.pinned_rank_low.pop(i, None)
+        outside_buckets = [b - ret_set for b in self.buckets if (b - ret_set)]
+        inside_buckets = [b & ret_set for b in self.buckets if (b & ret_set)]
         if order == "desc":
-            # returned_indices[0] is highest -> lowest sits right above remaining_buckets.
-            singletons = [{i} for i in reversed(returned_indices)]
-            self.buckets = remaining_buckets + singletons
+            self.buckets = outside_buckets + inside_buckets
         else:
-            singletons = [{i} for i in returned_indices]
-            self.buckets = singletons + remaining_buckets
+            self.buckets = inside_buckets + outside_buckets
         self._promote_extreme_pins()
 
     def apply_nth(self, n_rank: int, order: str, returned_idx: int | None) -> None:
@@ -948,10 +945,14 @@ def _run_attack_on_snapshot(
                 exp_bits = float(m)  # Bisection can split bucket in half (~1 bit/item).
                 candidates.append((exp_bits / policy_weights["filter"], "query_filter", {"attr": attr, "op": ">", "value": mid}))
             if not queried_top_k:
-                for k in (3, 2, 1):
-                    cost_k = policy_weights["top_k_per_k"] * k
-                    if remaining >= cost_k and k < len(item_ids):
-                        exp_bits = _log2_factorial(len(item_ids)) - _log2_factorial(len(item_ids) - k)
+                seen_ks: set[int] = set()
+                for k in (max(1, len(item_ids) // 2), 3, 2, 1):
+                    if k in seen_ks or not (1 <= k < len(item_ids)):
+                        continue
+                    seen_ks.add(k)
+                    cost_k = min(policy_weights["top_k_cap"], policy_weights["top_k_base"] + k)
+                    if remaining >= cost_k:
+                        exp_bits = _log2_factorial(len(item_ids)) - _log2_factorial(len(item_ids) - k) - _log2_factorial(k)
                         candidates.append((exp_bits / cost_k, "query_top_k", {"attr": attr, "k": k, "order": "desc"}))
             if remaining >= policy_weights["cmp"] and m >= 2:
                 b_list = [item_ids[i] for i in sorted(largest_b)]

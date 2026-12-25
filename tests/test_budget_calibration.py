@@ -61,6 +61,12 @@ def test_belief_state_exact_entropy_and_poa() -> None:
     dh_top, _ = b_top.order_entropy_bits()
     assert math.isclose(dh_top, math.log2(10), abs_tol=1e-6)
 
+    # unordered top_k(2) reveals log2(C(10, 2)) bits.
+    b_top2 = BeliefState(vals, 0.0, 1100.0)
+    b_top2.apply_top_k("desc", [8, 9])
+    dh_top2, _ = b_top2.order_entropy_bits()
+    assert math.isclose(dh_top2, math.log2(math.comb(10, 2)), abs_tol=1e-6)
+
     # nth(2, desc) reveals log2(10) bits and exact expected POA = 0.5 + ((65/9 - 4.5) / 45).
     b_nth = BeliefState(vals, 0.0, 1100.0)
     b_nth.apply_nth(2, "desc", 8)

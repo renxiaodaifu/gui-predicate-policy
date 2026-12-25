@@ -36,7 +36,7 @@ class BudgetPolicy:
             k = int(params["k"])
             if k < 1:
                 raise ValueError(f"top_k requires k >= 1, got {k}")
-            return self.weights["top_k_per_k"] * k
+            return min(self.weights["top_k_cap"], self.weights["top_k_base"] + k)
         if predicate in _FIXED_COST_PREDICATES:
             return self.weights[predicate]
         raise ValueError(f"Unsupported predicate for budget pricing: {predicate!r}")
