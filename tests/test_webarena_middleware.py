@@ -348,7 +348,6 @@ def test_reorder_non_table_container_with_nested_tbody() -> None:
         browser = pw.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content(html)
-        page.evaluate("() => window.history.replaceState({}, '', 'http://localhost:9999/f/books/top')")
         rule = registry.match("http://localhost:9999/f/books/top")
         assert rule is not None and rule.name == "forum_list"
         store = PrivateStateStore()
