@@ -38,7 +38,8 @@ BASIC_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Return the opaque item_id(s) of the top-k items on the current page by a private "
             "numeric attribute as an unordered set in current page render order (use k=1 for "
             "argmax/argmin; use query_nth for exact ordinal rank). "
-            "Budget cost: min(5, 2 + k) (k=1: 3, k=2: 4, k>=3: 5)."
+            "Budget cost: max(3, ceil(5 * log2(C(N, k)) / N)) where N is the current page row count "
+            "(always in [3, 5]; k=1 costs 3)."
         ),
         "parameters": {
             "type": "object",
@@ -205,7 +206,7 @@ COMBINED_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "selector": {
                     "type": "object",
-                    "description": "Predicate specifying which item(s) to select (top_k returns an unordered set in render order). Budget cost: top_k = min(5, 2 + k), nth = 3, filter = 5.",
+                    "description": "Predicate specifying which item(s) to select (top_k returns an unordered set in render order). Budget cost: top_k = max(3, ceil(5 * log2(C(N, k)) / N)) in [3, 5] (k=1 costs 3), nth = 3, filter = 5.",
                     "required": ["predicate", "attr"],
                     "additionalProperties": False,
                     "properties": {
@@ -695,6 +696,7 @@ class ActionRouter:
             policy=self.policy,
             ledger=self.ledger,
             enforce=self.config.enable_budget,
+            n_items=len(page_ctx.public_records),
         )
         if not decision.allowed:
             return {"status": "DENIED", "code": str(decision.code)}

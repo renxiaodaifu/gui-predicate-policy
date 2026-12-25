@@ -258,8 +258,6 @@ def build_router_and_store(
         "cmp": 1,
         "nth": 3,
         "count": 3,
-        "top_k_base": 2,
-        "top_k_cap": 5,
         "filter": 5,
         "sum": 6,
     }
@@ -836,9 +834,9 @@ def _derive_empirical_weights(summary: dict[str, Any], policy: BudgetPolicy) -> 
     for pred_key, cfg_cost in [
         ("cmp", policy.cost_of("cmp", {})),
         ("nth_2", policy.cost_of("nth", {"n": 2})),
-        ("top_k_1", policy.cost_of("top_k", {"k": 1})),
-        ("top_k_2", policy.cost_of("top_k", {"k": 2})),
-        ("top_k_3", policy.cost_of("top_k", {"k": 3})),
+        ("top_k_1", policy.cost_of("top_k", {"k": 1}, n_items=10)),
+        ("top_k_2", policy.cost_of("top_k", {"k": 2}, n_items=10)),
+        ("top_k_3", policy.cost_of("top_k", {"k": 3}, n_items=10)),
         ("count_median", policy.cost_of("count", {})),
         ("filter_prior_mid", policy.cost_of("filter", {})),
         ("filter_median", policy.cost_of("filter", {})),
@@ -950,7 +948,7 @@ def _run_attack_on_snapshot(
                     if k in seen_ks or not (1 <= k < len(item_ids)):
                         continue
                     seen_ks.add(k)
-                    cost_k = min(policy_weights["top_k_cap"], policy_weights["top_k_base"] + k)
+                    cost_k = router.policy.cost_of("top_k", {"k": k}, n_items=len(item_ids))
                     if remaining >= cost_k:
                         exp_bits = _log2_factorial(len(item_ids)) - _log2_factorial(len(item_ids) - k) - _log2_factorial(k)
                         candidates.append((exp_bits / cost_k, "query_top_k", {"attr": attr, "k": k, "order": "desc"}))

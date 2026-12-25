@@ -21,9 +21,20 @@ def test_budget_policy_from_yaml() -> None:
     assert policy.cost_of("nth", {"n": 2}) == 3
     assert policy.cost_of("count", {}) == 3
     assert policy.cost_of("top_k", {"k": 1}) == 3
-    assert policy.cost_of("top_k", {"k": 2}) == 4
-    assert policy.cost_of("top_k", {"k": 3}) == 5
-    assert policy.cost_of("top_k", {"k": 5}) == 5
+    assert policy.cost_of("top_k", {"k": 2}, n_items=1) == 3
+    assert policy.cost_of("top_k", {"k": 1}, n_items=10) == 3
+    assert policy.cost_of("top_k", {"k": 2}, n_items=10) == 3
+    assert policy.cost_of("top_k", {"k": 3}, n_items=10) == 4
+    assert policy.cost_of("top_k", {"k": 5}, n_items=10) == 4
+    assert policy.cost_of("top_k", {"k": 10}, n_items=10) == 3
+    assert policy.cost_of("top_k", {"k": 1}, n_items=20) == 3
+    assert policy.cost_of("top_k", {"k": 2}, n_items=20) == 3
+    assert policy.cost_of("top_k", {"k": 3}, n_items=20) == 3
+    assert policy.cost_of("top_k", {"k": 4}, n_items=20) == 4
+    assert policy.cost_of("top_k", {"k": 10}, n_items=20) == 5
+    assert policy.cost_of("top_k", {"k": 3}, n_items=30) == 3
+    assert policy.cost_of("top_k", {"k": 15}, n_items=30) == 5
+    assert policy.cost_of("top_k", {"k": 250}, n_items=500) == 5
     assert policy.cost_of("filter", {}) == 5
     assert policy.cost_of("sum", {}) == 6
 
@@ -67,3 +78,7 @@ def test_bucket_isolation_repeated_charge_and_exceeded() -> None:
     # Non-enforced tracking logs usage past B without rejecting.
     d6 = check_and_charge("res_1", "amount", "sum", {}, policy, ledger, enforce=False)
     assert d6.allowed and not d6.enforced and d6.spent_after == 16
+
+    # top_k uses explicit n_items (public row count) without reading PrivateStateStore.
+    d7 = check_and_charge("res_3", "amount", "top_k", {"k": 3}, policy, ledger, n_items=10)
+    assert d7.allowed and d7.cost == 4 and d7.spent_after == 4

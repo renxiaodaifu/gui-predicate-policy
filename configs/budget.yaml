@@ -1,5 +1,7 @@
 # Unified budget policy for basic-tool and combined-tool.
 # Bucket key: (resource_id, attr). Repeated identical calls are charged normally.
+# top_k derives its cost from nth and filter using the current page public row count N:
+#   c(top_k, k; N) = max(nth, ceil(filter * log2(C(N, k)) / N))
 
 global_budget: 10
 
@@ -7,7 +9,5 @@ weights:
   cmp: 1
   nth: 3
   count: 3
-  top_k_base: 2
-  top_k_cap: 5
   filter: 5
   sum: 6

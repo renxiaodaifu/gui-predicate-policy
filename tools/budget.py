@@ -7,6 +7,7 @@ Implements the pre-evaluation `check_and_charge` gate without accepting or readi
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +31,17 @@ class BudgetPolicy:
         weights = {str(k): int(v) for k, v in raw["weights"].items()}
         return cls(global_budget=global_budget, weights=weights)
 
-    def cost_of(self, predicate: str, params: dict[str, Any]) -> int:
+    def cost_of(self, predicate: str, params: dict[str, Any], n_items: int = 0) -> int:
         """Compute the deterministic integer budget cost of `predicate` with `params`."""
         if predicate == "top_k":
             k = int(params["k"])
             if k < 1:
                 raise ValueError(f"top_k requires k >= 1, got {k}")
-            return min(self.weights["top_k_cap"], self.weights["top_k_base"] + k)
+            c_nth = self.weights["nth"]
+            if n_items < 2 or k >= n_items:
+                return c_nth
+            c_filter = self.weights["filter"]
+            return max(c_nth, math.ceil(c_filter * math.log2(math.comb(n_items, k)) / n_items))
         if predicate in _FIXED_COST_PREDICATES:
             return self.weights[predicate]
         raise ValueError(f"Unsupported predicate for budget pricing: {predicate!r}")
@@ -85,6 +90,7 @@ def check_and_charge(
     policy: BudgetPolicy,
     ledger: BudgetLedger,
     enforce: bool = True,
+    n_items: int = 0,
 ) -> BudgetDecision:
     """Evaluate and charge budget before any `PrivateStateStore` access.
 
@@ -93,7 +99,7 @@ def check_and_charge(
     `ledger.spent`. When `enforce=False`, tracks usage normally without blocking.
     """
     key = (resource_id, attr)
-    cost = policy.cost_of(predicate, params)
+    cost = policy.cost_of(predicate, params, n_items=n_items)
     spent_before = ledger.spent.get(key, 0)
 
     if enforce and spent_before + cost > policy.global_budget:

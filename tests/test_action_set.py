@@ -210,6 +210,44 @@ def test_basic_tool_queries_with_real_store() -> None:
     assert router.ledger.total_spent() == 3 + 3 + 5 + 3 + 6 + 1
 
 
+def test_top_k_pricing_uses_public_row_count() -> None:
+    """Verify `ActionRouter` prices `top_k` from `len(page_ctx.public_records)` without touching store."""
+    policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
+    items = [
+        ItemRecord(
+            f"I{i + 1}",
+            f"E{i + 1:02d}",
+            render_index=i,
+            public_values={"invoice_no": f"INV-{i + 1}", "status": "Pending"},
+            private_values={"amount": float((i + 1) * 100)},
+        )
+        for i in range(10)
+    ]
+    store = PrivateStateStore()
+    store.update_page_items(
+        resource_id="l1_invoice_010",
+        public_columns=["invoice_no", "status"],
+        private_attrs=["amount"],
+        items=items,
+    )
+    ctx = PageSchemaContext(
+        resource_id="l1_invoice_010",
+        public_columns=frozenset({"invoice_no", "status"}),
+        private_attrs=frozenset({"amount"}),
+        item_ids=frozenset(it.item_id for it in items),
+        valid_bids=frozenset(),
+        public_records=tuple(dict(it.public_values) for it in items),
+    )
+    router = ActionRouter(config=_make_config(basic=True, budget=True), policy=policy, ledger=BudgetLedger())
+    r2 = router.execute("query_top_k", {"attr": "amount", "k": 2}, ctx, store, None)
+    assert r2 == {"status": "OK", "item_ids": ["I9", "I10"]}
+    assert router.ledger.total_spent() == 3
+
+    r3 = router.execute("query_top_k", {"attr": "amount", "k": 3}, ctx, store, None)
+    assert r3 == {"status": "OK", "item_ids": ["I8", "I9", "I10"]}
+    assert router.ledger.total_spent() == 7
+
+
 def test_sum_single_record_public_filter_denied_before_evaluation() -> None:
     """Verify `sum` rejects <2 public candidates at Stage 2 without charging or touching private state."""
     policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
