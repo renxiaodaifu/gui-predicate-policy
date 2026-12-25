@@ -574,12 +574,6 @@ def _validate_policy(
     if tool_name != "combined_fill_and_submit" and not page_ctx.allow_item_actions:
         return False
 
-    if tool_name == "ask_local_llm":
-        if set(arguments) != {"question"}:
-            return False
-        question = arguments.get("question")
-        return isinstance(question, str) and bool(question.strip())
-
     if tool_name in _BASIC_TOOL_NAMES:
         predicate = _QUERY_PREDICATE_MAP[tool_name]
         params = arguments
@@ -702,13 +696,7 @@ class ActionRouter:
         # Stage 4: Local evaluation and optional atomic UI execution.
         raw_result = evaluate_predicate(store, predicate, pred_params)
 
-        if tool_name == "ask_local_llm":
-        if set(arguments) != {"question"}:
-            return False
-        question = arguments.get("question")
-        return isinstance(question, str) and bool(question.strip())
-
-    if tool_name in _BASIC_TOOL_NAMES:
+        if tool_name in _BASIC_TOOL_NAMES:
             return _format_basic_receipt(tool_name, raw_result)
 
         if tool_name == "combined_item_action":
