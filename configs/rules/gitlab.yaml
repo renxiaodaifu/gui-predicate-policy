@@ -3,7 +3,7 @@
 site: gitlab
 rules:
   - name: explore_projects
-    url_pattern: "(?:(?::(?:8023|18023|28023)/)|/dashboard/projects/?|/explore/projects(?:/starred|/trending)?/?)(\\?.*)?$"
+    url_pattern: "(?:(?::(?:8023|18023|28023)/)|/dashboard/projects/?|/explore(?:/projects(?:/starred|/trending)?)?/?)(\\?.*)?$"
     page_kind: table
     resource_id: gitlab_repo
     table_selector: "ul.projects-list"
@@ -90,6 +90,7 @@ rules:
     mask_selectors:
       - "time.js-timeago"
       - "time[datetime]"
+      - "time"
     enable_known_value_rescan: true
 
   - name: project_detail

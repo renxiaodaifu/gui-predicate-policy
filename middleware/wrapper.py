@@ -105,6 +105,12 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
                     except Exception as wait_exc:
                         if "Timeout" not in str(wait_exc):
                             raise
+                if rule is not None and rule.site == "gitlab" and rule.name == "issue_detail":
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=3000)
+                    except Exception as wait_exc:
+                        if "Timeout" not in str(wait_exc):
+                            raise
                 self._last_transform_summary = extract_and_transform_page(
                     page=page,
                     rule=rule,

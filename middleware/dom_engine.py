@@ -179,6 +179,8 @@ _TRANSFORM_TABLE_JS = """
             const ancestor = el.closest(`[${attr}]`);
             if (ancestor && row.contains(ancestor)) ancestor.removeAttribute(attr);
           }
+          el.classList.remove("js-timeago");
+          el.removeAttribute("data-toggle");
           if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
             el.value = "[MASK]";
             el.removeAttribute("value");
@@ -234,6 +236,8 @@ _TRANSFORM_TABLE_JS = """
         el.removeAttribute("title");
         el.removeAttribute("data-original-title");
         el.removeAttribute("aria-label");
+        el.classList.remove("js-timeago");
+        el.removeAttribute("data-toggle");
         if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
           el.value = "[MASK]";
           el.removeAttribute("value");
@@ -309,6 +313,8 @@ _MASK_DETAIL_JS = """
           cell.removeAttribute("title");
           cell.removeAttribute("data-original-title");
           cell.removeAttribute("aria-label");
+          cell.classList.remove("js-timeago");
+          cell.removeAttribute("data-toggle");
           cell.setAttribute("data-masked", "1");
         }
       }

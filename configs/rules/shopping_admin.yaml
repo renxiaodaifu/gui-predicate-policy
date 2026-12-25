@@ -54,6 +54,7 @@ rules:
       - ".order-tables .price"
       - ".admin__page-section .price"
       - ".price"
+      - ".order-information-table tr:first-child td"
     enable_known_value_rescan: true
 
   - name: invoices_grid

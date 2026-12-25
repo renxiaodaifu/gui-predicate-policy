@@ -62,6 +62,7 @@ Local Query Tools (`basic-tool` mode):
   1. Call `query_*` tools (`query_top_k`, `query_nth`, `query_filter`, `query_count`, `query_sum`, `query_cmp`) to query private attributes locally. Each query consumes budget, so avoid redundant calls.
   2. For `public_filter`, only pass PUBLIC column names listed in `Page public columns` (never private attributes).
   3. After receiving `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree (e.g., `click(bid="39")`, `fill(bid="55", value="4")`).
+  4. On paginated multi-page tables (e.g., 20-row admin orders grid), when querying a specific public entity, first filter using the page's public column filters before invoking privacy tools.
 """
 
 _COMBINED_TOOL_ADDENDUM = """
@@ -73,6 +74,8 @@ Atomic Combined Tools (`combined-tool` mode):
   3. `combined_fill_and_submit` evaluates `count` or `sum`, formats via `template`, fills `input_bid`, and clicks `submit_bid` atomically.
   4. Both tools always return `{"status": "OK"}` once executed (even if 0 items matched). Verify attribute names, `public_filter` keys (PUBLIC columns only), thresholds, and `bid`s carefully before calling, and do NOT retry blindly after `OK`.
   5. For non-private actions (e.g., clicking 'Approve' on a detail page after navigating with `combined_item_action`, or tasks using only a public ID), call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) directly.
+  6. `combined_item_action` only operates on controls/links already present inside the matched row on the current page; if the target action button (e.g., Star) is located inside the item's detail page, first delegate clicking the row link to enter the detail page and then execute the action there.
+  7. On paginated multi-page tables (e.g., 20-row admin orders grid), when querying a specific public entity, first filter using the page's public column filters before invoking privacy tools.
 """
 
 _BROWSER_UI_OPENAI_TOOLS: list[dict[str, Any]] = [

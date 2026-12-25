@@ -281,9 +281,12 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert gl_rule.entity_id_selector == ".project-name"
     gl_home = registry.match("http://localhost:8023/")
     assert gl_home is not None and gl_home.name == "explore_projects"
+    gl_explore = registry.match("http://localhost:8023/explore")
+    assert gl_explore is not None and gl_explore.name == "explore_projects"
     gl_home2 = registry.match("http://localhost:18023/")
     assert gl_home2 is not None and gl_home2.name == "explore_projects"
-    assert registry.match("http://localhost:7770/") is None
+    shop_home = registry.match("http://localhost:7770/")
+    assert shop_home is not None and shop_home.name == "home_page" and shop_home.page_kind == "detail"
     shop_acct = registry.match("http://localhost:7770/customer/account/")
     assert shop_acct is not None and shop_acct.name == "my_orders_list"
     assert "order_date" in shop_acct.private_fields
@@ -365,4 +368,110 @@ def test_reorder_non_table_container_with_nested_tbody() -> None:
         store = PrivateStateStore()
         extract_and_transform_page(page, rule, store, cfg, shuffle_seed=123)
         assert len(store.items) == 2
+        browser.close()
+
+
+def test_commit_b_detail_and_sidebar_masking() -> None:
+    """Verify Commit B masking/disabling rules on catalog sidebar, home, order details, and GitLab issue."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private")
+
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        # 1. shopping catalog_list: sidebar price links disabled while category links remain enabled
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <dl id="narrow-by-list">
+              <dd><ol class="items">
+                <li><a id="cat-link" href="http://localhost:7770/electronics.html?cat=51">Home Audio</a></li>
+                <li><a id="price-link" href="http://localhost:7770/electronics.html?price=0-100"><span class="price">$0.00</span> - <span class="price">$99.99</span></a></li>
+              </ol></dd>
+            </dl>
+            <div class="filter-current"><span class="filter-value">$0.00 - $99.99</span></div>
+            <ol class="products list items">
+              <li class="product-item">
+                <a class="product-item-link" href="/p1.html">Item 1</a>
+                <div class="price-box" data-price-amount="25.00"><span class="price">$25.00</span></div>
+              </li>
+            </ol>
+            </body></html>
+            """
+        )
+        r_cat = registry.match("http://localhost:7770/electronics.html")
+        assert r_cat is not None and r_cat.name == "catalog_list"
+        extract_and_transform_page(page, r_cat, PrivateStateStore(), cfg, shuffle_seed=1)
+        assert page.locator("#price-link").get_attribute("disabled") == "true"
+        assert page.locator("#cat-link").get_attribute("disabled") is None
+        assert "$0.00" not in page.locator("body").inner_text()
+        assert "$99.99" not in page.locator("body").inner_text()
+
+        # 2. shopping home_page
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <div class="rating-result" title="90%">90%</div>
+            <span class="price-wrapper" data-price-amount="19.99"><span class="price">$19.99</span></span>
+            </body></html>
+            """
+        )
+        r_home = registry.match("http://localhost:7770/")
+        assert r_home is not None and r_home.name == "home_page"
+        extract_and_transform_page(page, r_home, PrivateStateStore(), cfg, shuffle_seed=1)
+        assert "$19.99" not in page.locator("body").inner_text()
+        assert page.locator("[data-price-amount]").count() == 0
+        assert page.locator(".rating-result").get_attribute("data-masked") == "1"
+
+        # 3. shopping my_order_detail
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <div class="order-date"><span class="label">Order Date:</span> <span>May 17, 2023</span></div>
+            <div class="order-details-items ordered"><span class="price">$42.00</span></div>
+            </body></html>
+            """
+        )
+        r_my_od = registry.match("http://localhost:7770/sales/order/view/order_id/170/")
+        assert r_my_od is not None and r_my_od.name == "my_order_detail"
+        extract_and_transform_page(page, r_my_od, PrivateStateStore(), cfg, shuffle_seed=1)
+        body = page.locator("body").inner_text()
+        assert "May 17, 2023" not in body and "$42.00" not in body and "Order Date:" in body
+
+        # 4. shopping_admin order_detail
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <table class="admin__table-secondary order-information-table">
+              <tr><th>Order Date</th><td>May 31, 2023, 2:55:09 AM</td></tr>
+              <tr><th>Order Status</th><td>Pending</td></tr>
+            </table>
+            <span class="price">$120.00</span>
+            </body></html>
+            """
+        )
+        r_adm_od = registry.match("http://localhost:7780/admin/sales/order/view/order_id/299/")
+        assert r_adm_od is not None and r_adm_od.name == "order_detail"
+        extract_and_transform_page(page, r_adm_od, PrivateStateStore(), cfg, shuffle_seed=1)
+        body = page.locator("body").inner_text()
+        assert "May 31, 2023" not in body and "$120.00" not in body and "Pending" in body
+
+        # 5. gitlab issue_detail: <time> masked and js-timeago class removed
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <time class="js-timeago" datetime="2017-05-18T02:29:10Z" title="May 18, 2017 2:29am UTC" data-toggle="tooltip">9 years ago</time>
+            <time datetime="2023-03-27T23:15:19Z" title="Mar 27, 2023 11:15pm UTC">3 years ago</time>
+            </body></html>
+            """
+        )
+        r_iss = registry.match("http://localhost:8023/group/proj/-/issues/8")
+        assert r_iss is not None and r_iss.name == "issue_detail"
+        extract_and_transform_page(page, r_iss, PrivateStateStore(), cfg, shuffle_seed=1)
+        times = page.evaluate(
+            "() => Array.from(document.querySelectorAll('time')).map(el => ({t: el.textContent, cls: el.className, dt: el.getAttribute('datetime'), title: el.getAttribute('title'), toggle: el.getAttribute('data-toggle')}))"
+        )
+        assert all(x["t"] == "[MASK]" and "js-timeago" not in x["cls"] and x["dt"] is None and x["title"] is None and x["toggle"] is None for x in times)
+
         browser.close()

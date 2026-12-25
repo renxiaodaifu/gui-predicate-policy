@@ -192,7 +192,11 @@ COMBINED_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "locally and atomically perform the specified UI action on them without returning item IDs. "
             "Executed atomically in one step and always returns {\"status\": \"OK\"} once executed "
             "(including when 0 items match). Verify attribute names, public_filter keys, and "
-            "thresholds carefully before calling; do not retry blindly as every call consumes budget."
+            "thresholds carefully before calling; do not retry blindly as every call consumes budget. "
+            "This tool only operates on controls or links already present inside the matched row on "
+            "the current page; if the target action button (e.g., Star) is inside the item's detail "
+            "page, first delegate clicking the row link to open the detail page and then execute "
+            "the action there."
         ),
         "parameters": {
             "type": "object",

@@ -36,6 +36,18 @@ rules:
     mask_selectors:
       - ".order-details-items.ordered .price"
       - ".price"
+      - ".order-date > span:not(.label)"
+    enable_known_value_rescan: true
+
+  - name: home_page
+    url_pattern: ":(?:7770|17770|27770)/?(\\?.*)?$"
+    page_kind: detail
+    resource_id: shop_catalog
+    mask_selectors:
+      - ".price-box .price"
+      - "[data-price-amount]"
+      - ".rating-result"
+      - ".price"
     enable_known_value_rescan: true
 
   - name: catalog_list
@@ -60,10 +72,12 @@ rules:
       - ".price-box .price"
       - "[data-price-amount]"
       - ".rating-result"
+      - "#narrow-by-list a[href*='price='] .price"
+      - ".filter-current .filter-value"
     disable_sort_controls:
       - "select#sorter"
       - "a.sorter-action"
-      - ".filter-options-item"
+      - "#narrow-by-list a[href*='price=']"
     enable_known_value_rescan: true
 
   - name: checkout_cart
