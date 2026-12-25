@@ -111,6 +111,8 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
                     except Exception as wait_exc:
                         if "Timeout" not in str(wait_exc):
                             raise
+                # Re-match after any wait so navigation completed during the wait cannot apply a stale rule.
+                rule = self.rule_registry.match(page.url)
                 self._last_transform_summary = extract_and_transform_page(
                     page=page,
                     rule=rule,
