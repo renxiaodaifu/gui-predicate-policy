@@ -14,7 +14,6 @@ rules:
     per_page_target: 20
     public_fields:
       order_no: "td:nth-child(2)"
-      purchase_date: "td:nth-child(4)"
       bill_to_name: "td:nth-child(5)"
       ship_to_name: "td:nth-child(6)"
       status: "td:nth-child(9)"
@@ -27,9 +26,18 @@ rules:
         strip_attributes:
           - title
           - aria-label
+      purchase_date:
+        selector: "td:nth-child(4)"
+        value_type: datetime
+        strip_attributes:
+          - title
+          - aria-label
     disable_sort_controls:
+      - ".admin__data-grid-wrap table.data-grid thead th:nth-child(4)"
       - ".admin__data-grid-wrap table.data-grid thead th:nth-child(7)"
       - ".admin__data-grid-wrap table.data-grid thead th:nth-child(8)"
+      - ".admin__data-grid-filters-wrap [name='created_at[from]']"
+      - ".admin__data-grid-filters-wrap [name='created_at[to]']"
       - ".admin__data-grid-filters-wrap [name='base_grand_total[from]']"
       - ".admin__data-grid-filters-wrap [name='base_grand_total[to]']"
       - ".admin__data-grid-filters-wrap [name='grand_total[from]']"

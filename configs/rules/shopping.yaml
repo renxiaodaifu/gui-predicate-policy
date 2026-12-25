@@ -3,7 +3,7 @@
 site: shopping
 rules:
   - name: my_orders_list
-    url_pattern: "(?<!/admin)/sales/order/history/(\\?.*)?$"
+    url_pattern: "(?<!/admin)/(?:sales/order/history|customer/account)/(\\?.*)?$"
     page_kind: table
     resource_id: shop_my_orders
     table_selector: "table#my-orders-table"
@@ -12,7 +12,6 @@ rules:
     row_detail_link: "td.col.actions a.action.view"
     public_fields:
       order_no: "td.col.id"
-      date: "td.col.date"
       status: "td.col.status"
     private_fields:
       order_total:
@@ -22,6 +21,12 @@ rules:
           - title
           - aria-label
           - data-price-amount
+      order_date:
+        selector: "td.col.date"
+        value_type: date
+        strip_attributes:
+          - title
+          - aria-label
     disable_sort_controls: []
 
   - name: my_order_detail

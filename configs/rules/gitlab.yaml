@@ -3,7 +3,7 @@
 site: gitlab
 rules:
   - name: explore_projects
-    url_pattern: "/explore/projects(/starred|/trending)?(\\?.*)?$"
+    url_pattern: "(?:(?::(?:8023|18023|28023)/)|/dashboard/projects/?|/explore/projects(?:/starred|/trending)?/?)(\\?.*)?$"
     page_kind: table
     resource_id: gitlab_repo
     table_selector: "ul.projects-list"

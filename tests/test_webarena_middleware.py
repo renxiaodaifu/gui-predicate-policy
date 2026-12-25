@@ -128,11 +128,13 @@ def test_real_site_dom_engine_admin_catalog_and_detail() -> None:
         assert len(store.items) == 3
         vals = {it.entity_id: it.private_values["grand_total"] for it in store.items}
         assert vals == {"000000101": 450.0, "000000102": 1250.5, "000000103": 89.99}
+        assert all("purchase_date" in it.private_values for it in store.items)
 
         body_text = page.locator("body").inner_text()
         assert "$1,250.50" not in body_text
         assert "$450.00" not in body_text
         assert "$89.99" not in body_text
+        assert "May 14, 2023 3:12:45 PM" not in body_text
         assert page.locator(".item-id-badge").count() == 3
         # Sort header & filter inputs must be disabled when preserve_order=False
         assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
@@ -277,6 +279,14 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     gl_rule = registry.match("http://localhost:8023/explore/projects?sort=stars_desc")
     assert gl_rule is not None and gl_rule.name == "explore_projects"
     assert gl_rule.entity_id_selector == ".project-name"
+    gl_home = registry.match("http://localhost:8023/")
+    assert gl_home is not None and gl_home.name == "explore_projects"
+    gl_home2 = registry.match("http://localhost:18023/")
+    assert gl_home2 is not None and gl_home2.name == "explore_projects"
+    assert registry.match("http://localhost:7770/") is None
+    shop_acct = registry.match("http://localhost:7770/customer/account/")
+    assert shop_acct is not None and shop_acct.name == "my_orders_list"
+    assert "order_date" in shop_acct.private_fields
     gl_det = registry.match("http://localhost:18023/root/project-x")
     assert gl_det is not None and gl_det.name == "project_detail"
     rd_rule = registry.match("http://localhost:9999/f/books/top")
