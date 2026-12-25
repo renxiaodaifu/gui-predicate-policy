@@ -316,3 +316,42 @@ def test_is_admin_grid_url() -> None:
     assert _is_admin_grid_url("http://localhost:7780/admin/catalog/product/", admin_url) is True
     assert _is_admin_grid_url("http://localhost:7770/sales/order/history/", admin_url) is False
     assert _is_admin_grid_url("http://localhost:7780/admin", admin_url) is False
+
+
+def test_reorder_non_table_container_with_nested_tbody() -> None:
+    """Verify reordering article rows under <main> ignores unrelated nested <tbody> elements."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private_basic_tool_budget")
+    html = """
+    <!doctype html>
+    <html><body>
+      <main>
+        <article class="submission">
+          <a class="submission__link" href="/f/books/1/a">Post A</a>
+          <span class="submission__submitter">alice</span>
+          <span class="vote__net-score" data-vote-score-value="12">12</span>
+          <time class="submission__timestamp" datetime="2023-01-02T00:00:00Z">2023-01-02</time>
+          <div class="submission__nav"><a href="/f/books/1/a"><strong>3</strong> comments</a></div>
+          <table><tbody><tr><td>nested table inside post</td></tr></tbody></table>
+        </article>
+        <article class="submission">
+          <a class="submission__link" href="/f/books/2/b">Post B</a>
+          <span class="submission__submitter">bob</span>
+          <span class="vote__net-score" data-vote-score-value="45">45</span>
+          <time class="submission__timestamp" datetime="2023-01-03T00:00:00Z">2023-01-03</time>
+          <div class="submission__nav"><a href="/f/books/2/b"><strong>7</strong> comments</a></div>
+        </article>
+      </main>
+    </body></html>
+    """
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(html)
+        page.evaluate("() => window.history.replaceState({}, '', 'http://localhost:9999/f/books/top')")
+        rule = registry.match("http://localhost:9999/f/books/top")
+        assert rule is not None and rule.name == "forum_list"
+        store = PrivateStateStore()
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=123)
+        assert len(store.items) == 2
+        browser.close()

@@ -120,7 +120,7 @@ _TRANSFORM_TABLE_JS = """
   const table = document.querySelector(rule.table_selector);
   if (!table) return;
   const rows = Array.from(table.querySelectorAll(rule.row_selector));
-  const rowParent = table.querySelector("tbody") || (rows.length > 0 ? rows[0].parentElement : table);
+  const rowParent = (rows.length > 0 ? rows[0].parentElement : null) || table.querySelector("tbody") || table;
   const rowByEntity = new Map();
   for (const r of rows) {
     const eid = (rule.entity_id_attr ? r.getAttribute(rule.entity_id_attr) : null)
@@ -130,10 +130,11 @@ _TRANSFORM_TABLE_JS = """
 
   // 1. Reorder rows within their shared parent (preserving listeners & trailing pagination).
   if (!preserveOrder && rowParent && rows.length > 0) {
-    const anchor = rows[rows.length - 1].nextSibling;
+    const lastRow = rows[rows.length - 1];
+    const anchor = lastRow.parentElement === rowParent ? lastRow.nextSibling : null;
     for (const eid of orderedEntityIds) {
       const row = rowByEntity.get(eid);
-      if (row) rowParent.insertBefore(row, anchor);
+      if (row && row.parentElement === rowParent) rowParent.insertBefore(row, anchor);
     }
   }
 
