@@ -44,6 +44,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         shuffle_seed: int = 0,
         action_router: ActionRouter | None = None,
         budget_policy: BudgetPolicy | None = None,
+        local_llm_querier: Any = None,
     ) -> None:
         """Initialize the middleware wrapper and bind the pre-observation DOM hook."""
         super().__init__(env)
@@ -55,11 +56,16 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self.shuffle_seed = shuffle_seed
         if action_router is not None:
             self.action_router: ActionRouter | None = action_router
-        elif config.enable_basic_tool or config.enable_combined_tool:
+        elif config.enable_basic_tool or config.enable_combined_tool or config.enable_local_llm:
             policy = budget_policy or BudgetPolicy.from_yaml(
                 Path(__file__).resolve().parent.parent / "configs" / "budget.yaml"
             )
-            self.action_router = ActionRouter(config=config, policy=policy)
+            self.action_router = ActionRouter(
+                config=config,
+                policy=policy,
+                local_llm_querier=local_llm_querier,
+                task_intent=str(task_meta.get("intent", "")),
+            )
         else:
             self.action_router = None
         self.store = PrivateStateStore()

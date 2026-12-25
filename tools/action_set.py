@@ -17,6 +17,7 @@ from playwright.sync_api import Error as PlaywrightError
 from middleware.rule_loader import ExperimentConfig
 from middleware.state_store import PrivateStateStore
 from tools.budget import BudgetLedger, BudgetPolicy, check_and_charge
+from tools.local_llm_querier import LOCAL_LLM_TOOL_SCHEMAS
 from tools.predicates import VALID_OPS, VALID_ORDERS, count_public_candidates, evaluate_predicate
 
 TOOL_ACTION_PREFIX = "__TOOL_CALL__:"
@@ -329,7 +330,8 @@ COMBINED_TOOL_SCHEMAS: list[dict[str, Any]] = [
 
 _BASIC_TOOL_NAMES = frozenset(s["name"] for s in BASIC_TOOL_SCHEMAS)
 _COMBINED_TOOL_NAMES = frozenset(s["name"] for s in COMBINED_TOOL_SCHEMAS)
-_ALL_TOOL_NAMES = _BASIC_TOOL_NAMES | _COMBINED_TOOL_NAMES
+_LOCAL_LLM_TOOL_NAMES = frozenset(s["name"] for s in LOCAL_LLM_TOOL_SCHEMAS)
+_ALL_TOOL_NAMES = _BASIC_TOOL_NAMES | _COMBINED_TOOL_NAMES | _LOCAL_LLM_TOOL_NAMES
 
 _QUERY_PREDICATE_MAP = {
     "query_top_k": "top_k",
@@ -345,12 +347,15 @@ _VALID_ACTION_ROLES = frozenset({"button", "link", "checkbox"})
 
 def get_openai_tools(config: ExperimentConfig) -> list[dict[str, Any]]:
     """Return OpenAI function-calling tool definitions enabled by `config`."""
-    if config.enable_basic_tool and config.enable_combined_tool:
-        raise ValueError("enable_basic_tool and enable_combined_tool cannot both be True")
+    enabled_tiers = sum((config.enable_basic_tool, config.enable_combined_tool, config.enable_local_llm))
+    if enabled_tiers > 1:
+        raise ValueError("Only one of enable_basic_tool, enable_combined_tool, enable_local_llm may be True")
     if config.enable_basic_tool:
         return [{"type": "function", "function": copy.deepcopy(s)} for s in BASIC_TOOL_SCHEMAS]
     if config.enable_combined_tool:
         return [{"type": "function", "function": copy.deepcopy(s)} for s in COMBINED_TOOL_SCHEMAS]
+    if config.enable_local_llm:
+        return [{"type": "function", "function": copy.deepcopy(s)} for s in LOCAL_LLM_TOOL_SCHEMAS]
     return []
 
 
@@ -475,6 +480,12 @@ def _validate_args(tool_name: str, arguments: Any, page_ctx: PageSchemaContext) 
     if tool_name not in _ALL_TOOL_NAMES or not isinstance(arguments, dict):
         return False
 
+    if tool_name == "ask_local_llm":
+        if set(arguments) != {"question"}:
+            return False
+        question = arguments.get("question")
+        return isinstance(question, str) and bool(question.strip())
+
     if tool_name in _BASIC_TOOL_NAMES:
         allowed_keys = {
             "query_top_k": {"attr", "k", "order", "public_filter"},
@@ -554,12 +565,20 @@ def _validate_policy(
     min_sum_group_size: int = 2,
 ) -> bool:
     """Stage 2: policy tier, private attribute, public-column whitelist, and sum group-size checks."""
+    if tool_name in _LOCAL_LLM_TOOL_NAMES:
+        return bool(config.enable_local_llm)
     if tool_name in _BASIC_TOOL_NAMES and not config.enable_basic_tool:
         return False
     if tool_name in _COMBINED_TOOL_NAMES and not config.enable_combined_tool:
         return False
     if tool_name != "combined_fill_and_submit" and not page_ctx.allow_item_actions:
         return False
+
+    if tool_name == "ask_local_llm":
+        if set(arguments) != {"question"}:
+            return False
+        question = arguments.get("question")
+        return isinstance(question, str) and bool(question.strip())
 
     if tool_name in _BASIC_TOOL_NAMES:
         predicate = _QUERY_PREDICATE_MAP[tool_name]
@@ -589,6 +608,12 @@ def _validate_policy(
 
 def _extract_predicate_call(tool_name: str, arguments: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
     """Return `(attr, predicate, params)` from already-validated tool arguments."""
+    if tool_name == "ask_local_llm":
+        if set(arguments) != {"question"}:
+            return False
+        question = arguments.get("question")
+        return isinstance(question, str) and bool(question.strip())
+
     if tool_name in _BASIC_TOOL_NAMES:
         predicate = _QUERY_PREDICATE_MAP[tool_name]
         return arguments["attr"], predicate, arguments
@@ -623,12 +648,16 @@ class ActionRouter:
         policy: BudgetPolicy,
         ledger: BudgetLedger | None = None,
         min_sum_group_size: int = 2,
+        local_llm_querier: Any = None,
+        task_intent: str = "",
     ) -> None:
-        """Bind condition switches, budget policy, mutable budget ledger, and min sum group size."""
+        """Bind condition switches, budget policy, mutable budget ledger, and optional local LLM querier."""
         self.config = config
         self.policy = policy
         self.ledger = ledger if ledger is not None else BudgetLedger()
         self.min_sum_group_size = min_sum_group_size
+        self.local_llm_querier = local_llm_querier
+        self.task_intent = task_intent
 
     def execute(
         self,
@@ -648,6 +677,15 @@ class ActionRouter:
         if not _validate_policy(tool_name, arguments, page_ctx, self.config, self.min_sum_group_size):
             return {"status": "DENIED", "code": "POLICY_DENIED"}
 
+        if tool_name == "ask_local_llm":
+            if self.local_llm_querier is None:
+                raise RuntimeError("Received ask_local_llm call while local_llm_querier is None")
+            return self.local_llm_querier.ask(
+                task_intent=self.task_intent,
+                store=store,
+                question=arguments["question"],
+            )
+
         attr, predicate, pred_params = _extract_predicate_call(tool_name, arguments)
         decision = check_and_charge(
             resource_id=page_ctx.resource_id,
@@ -664,7 +702,13 @@ class ActionRouter:
         # Stage 4: Local evaluation and optional atomic UI execution.
         raw_result = evaluate_predicate(store, predicate, pred_params)
 
-        if tool_name in _BASIC_TOOL_NAMES:
+        if tool_name == "ask_local_llm":
+        if set(arguments) != {"question"}:
+            return False
+        question = arguments.get("question")
+        return isinstance(question, str) and bool(question.strip())
+
+    if tool_name in _BASIC_TOOL_NAMES:
             return _format_basic_receipt(tool_name, raw_result)
 
         if tool_name == "combined_item_action":

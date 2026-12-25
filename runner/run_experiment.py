@@ -35,6 +35,7 @@ from middleware.rule_loader import ExperimentConfig, RuleRegistry, load_conditio
 from middleware.wrapper import PrivacyMiddlewareWrapper
 from tools.action_set import encode_tool_action, get_openai_tools
 from tools.budget import BudgetPolicy
+from tools.local_llm_querier import LocalLLMQuerier
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -173,12 +174,23 @@ def _browser_ui_tool_to_action(tool_name: str, args: dict[str, Any]) -> str | No
     return None
 
 
+_LOCAL_LLM_ADDENDUM = """
+Local Privacy-Aware Assistant (`private-local-llm` mode):
+- Private numeric values on the page are masked (`[MASK]`). Each table row has an opaque handle `[I1]`, `[I2]`, ... shown in the accessibility tree and screenshot.
+- Use function calls for ALL actions in this mode:
+  1. Call `ask_local_llm(question=...)` to ask the local assistant for the minimal information needed to complete the task (e.g., which `item_id` satisfies the task condition or the required aggregate value).
+  2. After receiving `answer` in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree.
+"""
+
+
 def _build_system_prompt(condition: ExperimentConfig) -> str:
     """Build the system prompt tailored to the enabled tool tier in `condition`."""
     if condition.enable_basic_tool:
         return _BASE_SYSTEM_PROMPT + _BASIC_TOOL_ADDENDUM
     if condition.enable_combined_tool:
         return _BASE_SYSTEM_PROMPT + _COMBINED_TOOL_ADDENDUM
+    if condition.enable_local_llm:
+        return _BASE_SYSTEM_PROMPT + _LOCAL_LLM_ADDENDUM
     return _BASE_SYSTEM_PROMPT
 
 
@@ -231,6 +243,7 @@ def run_single_task(
     gitlab_url: str = DEFAULT_GITLAB_URL,
     reddit_url: str = DEFAULT_REDDIT_URL,
     repeat_idx: int = 0,
+    local_llm_querier: Any = None,
 ) -> dict[str, Any]:
     """Execute one L1/L2/L3 task under `condition`, persist result.json, and return metrics."""
     tier = str(task.get("tier", "L1")).upper()
@@ -271,6 +284,7 @@ def run_single_task(
         trace_dir=trace_dir,
         shuffle_seed=shuffle_seed,
         budget_policy=budget_policy,
+        local_llm_querier=local_llm_querier,
     )
 
     privacy_tools = get_openai_tools(condition)
@@ -468,6 +482,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
     condition = load_condition_config(ROOT / "configs" / "conditions.yaml", cond_name)
     budget_policy = BudgetPolicy.from_yaml(ROOT / "configs" / "budget.yaml")
     client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+    local_llm_querier = LocalLLMQuerier.from_env_and_config() if condition.enable_local_llm else None
 
     tier = str(task.get("tier", "L1")).upper()
     repeat_idx = int(job.get("repeat_idx", 0))
@@ -502,6 +517,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
                 gitlab_url=gitlab_url,
                 reddit_url=reddit_url,
                 repeat_idx=repeat_idx,
+                local_llm_querier=local_llm_querier,
             )
         finally:
             if state_mgr is not None and is_write_task(task):
@@ -524,6 +540,7 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
             max_tokens=max_tokens,
             budget_policy=budget_policy,
             repeat_idx=repeat_idx,
+            local_llm_querier=local_llm_querier,
         )
 
 
