@@ -415,7 +415,9 @@ def _parse_numeric(raw: str, value_type: str = "currency_float") -> float:
                 continue
         raise ValueError(f"Cannot parse {value_type} private value from {raw!r}")
 
-    cleaned = raw.replace("$", "").replace(",", "").replace("%", "").strip()
+    cleaned = raw.replace("\u2212", "-").replace("$", "").replace(",", "").replace("%", "").strip()
+    if value_type == "int_count" and cleaned.lower() == "no comments":
+        return 0.0
     match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
     if match is None:
         raise ValueError(f"Cannot parse numeric private value from {raw!r}")

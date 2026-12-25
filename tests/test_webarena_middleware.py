@@ -270,6 +270,8 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert _parse_numeric("May 14, 2023 3:12:45 PM", "datetime") > _parse_numeric("May 13, 2023 3:12:45 PM", "datetime")
     assert _parse_numeric("2023-03-19T20:05:49Z", "iso_datetime") > _parse_numeric("2023-02-01T00:00:00+00:00", "iso_datetime")
     assert _parse_numeric("184 comments", "int_count") == 184.0
+    assert _parse_numeric("No comments", "int_count") == 0.0
+    assert _parse_numeric("\u221212", "int_count") == -12.0
 
     registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
     gl_rule = registry.match("http://localhost:8023/explore/projects?sort=stars_desc")
