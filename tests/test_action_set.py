@@ -484,7 +484,17 @@ def test_combined_and_basic_tools_browsergym_integration(tmp_path: Path) -> None
 
 def test_combined_fill_and_submit_invalid_dom_target_returns_ok() -> None:
     """Verify invalid DOM targets in combined_fill_and_submit return uniform OK without raising."""
+    import contextlib
+    import sys
+
     from playwright.sync_api import sync_playwright
+
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
 
     policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
     router = ActionRouter(config=_make_config(combined=True, budget=False), policy=policy)
@@ -502,7 +512,7 @@ def test_combined_fill_and_submit_invalid_dom_target_returns_ok() -> None:
         ),
     )
 
-    with sync_playwright() as pw:
+    with pw_ctx as pw:
         browser = pw.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content(
