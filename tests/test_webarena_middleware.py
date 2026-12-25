@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from envs.l3_builder import L3_FULL_SPECS, build_l3_full_tasks
-from envs.webarena_browsergym import _check_required_contents, evaluate_url_match, resolve_webarena_url
+from envs.webarena_browsergym import _check_required_contents, _is_admin_grid_url, evaluate_url_match, resolve_webarena_url
 from envs.webarena_reset import is_write_task
 from eval.observer import has_detail_navigation
 from middleware.dom_engine import _parse_numeric, extract_and_transform_page
@@ -304,3 +304,12 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert len(l3_tasks) == 64
     assert sum(1 for t in l3_tasks if t["attr_kind"] == "numeric") == 38
     assert sum(1 for t in l3_tasks if t["attr_kind"] == "timestamp") == 26
+
+
+def test_is_admin_grid_url() -> None:
+    """Verify Magento Admin DataGrid detection does not match storefront order history URLs."""
+    admin_url = "http://localhost:7780/admin"
+    assert _is_admin_grid_url("http://localhost:7780/admin/sales/order/", admin_url) is True
+    assert _is_admin_grid_url("http://localhost:7780/admin/catalog/product/", admin_url) is True
+    assert _is_admin_grid_url("http://localhost:7770/sales/order/history/", admin_url) is False
+    assert _is_admin_grid_url("http://localhost:7780/admin", admin_url) is False

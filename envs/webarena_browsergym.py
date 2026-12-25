@@ -56,6 +56,17 @@ def login_reddit(
         page.wait_for_load_state("networkidle", timeout=60000)
 
 
+def _is_admin_grid_url(url: str, admin_url: str) -> bool:
+    """Return True only for Magento Admin DataGrid URLs under `admin_url`."""
+    if not url.startswith(admin_url.rstrip("/")):
+        return False
+    return (
+        "/sales/order/" in url
+        or "/catalog/product/" in url
+        or "/sales/invoice/" in url
+    )
+
+
 def resolve_webarena_url(
     raw_url: str,
     *,
@@ -350,11 +361,7 @@ class WebArenaPrivacyTask(AbstractBrowserTask):
 
         domain = str(self.task.get("domain", ""))
         per_page = self.task.get("per_page_target")
-        is_admin_grid_url = (
-            "/sales/order/" in start_urls[0]
-            or "/catalog/product/" in start_urls[0]
-            or "/sales/invoice/" in start_urls[0]
-        )
+        is_admin_grid_url = _is_admin_grid_url(start_urls[0], self.admin_url)
         if is_admin_grid_url:
             wait_admin_grid(page)
             if per_page is not None:
