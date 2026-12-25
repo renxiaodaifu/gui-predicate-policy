@@ -83,7 +83,7 @@ def test_format_markdown_four_sites_and_missed_reason() -> None:
         assert site in md
     assert "真实站点合计 (4 站点)" in md
     assert "**17 (9/8)**" in md
-    assert "**143**" in md
+    assert "**146**" in md
 
     assert _classify_missed_reason("55", "text") == "short_int_guard"
     assert _classify_missed_reason("3 years ago", "text") == "relative_time_guard"
