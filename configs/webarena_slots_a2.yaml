@@ -1,0 +1,25 @@
+# A2 9-container WebArena slot pool on cocoa:
+# 3x shopping_admin, 2x shopping, 2x gitlab, 2x reddit.
+sites:
+  shopping_admin:
+    - url: http://localhost:7780/admin
+      container: webarena_verified_shopping_admin
+    - url: http://localhost:17780/admin
+      container: webarena_verified_shopping_admin_2
+    - url: http://localhost:27780/admin
+      container: webarena_verified_shopping_admin_3
+  shopping:
+    - url: http://localhost:7770
+      container: webarena_verified_shopping
+    - url: http://localhost:17770
+      container: webarena_verified_shopping_2
+  gitlab:
+    - url: http://localhost:8023
+      container: webarena_verified_gitlab
+    - url: http://localhost:18023
+      container: webarena_verified_gitlab_2
+  reddit:
+    - url: http://localhost:9999
+      container: webarena_verified_reddit
+    - url: http://localhost:19999
+      container: webarena_verified_reddit_2

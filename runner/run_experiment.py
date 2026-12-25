@@ -29,7 +29,7 @@ from envs.l1_browsergym import L1BrowserTask
 from envs.l1_server import L1WebServer, load_tasks_from_paths
 from envs.l2_builder import DEFAULT_ADMIN_URL, DEFAULT_SHOP_URL
 from envs.webarena_browsergym import DEFAULT_GITLAB_URL, DEFAULT_REDDIT_URL, WebArenaPrivacyTask
-from envs.webarena_reset import WebArenaStateManager, is_write_task
+from envs.webarena_reset import DEFAULT_CONTAINERS, WebArenaStateManager, is_write_task
 from middleware.rule_loader import ExperimentConfig, RuleRegistry, load_condition_config
 from middleware.wrapper import PrivacyMiddlewareWrapper
 from tools.action_set import encode_tool_action, get_openai_tools
@@ -399,6 +399,55 @@ def run_single_task(
     return result
 
 
+_SITE_URL_JOB_KEYS: dict[str, str] = {
+    "shopping": "shop_url",
+    "shopping_admin": "admin_url",
+    "gitlab": "gitlab_url",
+    "reddit": "reddit_url",
+}
+
+
+def load_site_slots(
+    slot_config: Path | None,
+    *,
+    shop_url: str,
+    admin_url: str,
+    gitlab_url: str,
+    reddit_url: str,
+) -> dict[str, list[dict[str, str]]]:
+    """Load per-site WebArena `(url, container)` slots from YAML, or fall back to single defaults."""
+    if slot_config is None:
+        defaults = {
+            "shopping": shop_url,
+            "shopping_admin": admin_url,
+            "gitlab": gitlab_url,
+            "reddit": reddit_url,
+        }
+        return {
+            site: [{"url": url, "container": DEFAULT_CONTAINERS[site]}]
+            for site, url in defaults.items()
+        }
+    raw = yaml.safe_load(slot_config.read_text(encoding="utf-8")) or {}
+    sites_raw = raw.get("sites")
+    if not isinstance(sites_raw, dict) or not sites_raw:
+        raise ValueError(f"Slot config {slot_config} must define a non-empty 'sites' mapping")
+    slots: dict[str, list[dict[str, str]]] = {}
+    for site, entries in sites_raw.items():
+        if site not in _SITE_URL_JOB_KEYS:
+            raise ValueError(f"Unsupported site {site!r} in {slot_config}")
+        if not isinstance(entries, list) or not entries:
+            raise ValueError(f"Site {site!r} in {slot_config} must have at least one slot")
+        parsed_entries: list[dict[str, str]] = []
+        for entry in entries:
+            url = str((entry or {}).get("url") or "").strip()
+            container = str((entry or {}).get("container") or "").strip()
+            if not url or not container:
+                raise ValueError(f"Invalid slot entry for {site!r} in {slot_config}: {entry!r}")
+            parsed_entries.append({"url": url, "container": container})
+        slots[str(site)] = parsed_entries
+    return slots
+
+
 def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
     """Worker entrypoint executing one `(condition, task)` in an isolated process and local server."""
     load_dotenv(ROOT / ".env")
@@ -428,7 +477,11 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
         reddit_url = str(job.get("reddit_url", DEFAULT_REDDIT_URL))
         snapshot_dir = job.get("snapshot_dir")
         reset_after = bool(job.get("reset_after_write", True)) and bool(snapshot_dir)
-        state_mgr = WebArenaStateManager(Path(snapshot_dir)) if reset_after else None
+        state_mgr = (
+            WebArenaStateManager(Path(snapshot_dir), containers=job.get("containers"))
+            if reset_after
+            else None
+        )
         try:
             return run_single_task(
                 task=task,
@@ -499,6 +552,7 @@ def run_batch_jobs(
     concurrency: int = 1,
     resume: bool = False,
     worker_fn: Any = _run_job_isolated,
+    site_slots: dict[str, list[dict[str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Execute a list of experiment jobs sequentially or across `concurrency` worker processes.
 
@@ -539,31 +593,77 @@ def run_batch_jobs(
                 flush=True,
             )
     elif is_webarena:
-        # Group single-site WebArena jobs by site so up to 4 containers run concurrently with
-        # zero intra-container DB races; run multi-site tasks sequentially afterwards.
-        lanes: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        # Group single-site WebArena jobs by site (round-robin across configured container slots)
+        # so independent containers run concurrently with zero intra-container DB races.
+        by_site: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         multi_site_jobs: list[tuple[int, dict[str, Any]]] = []
         for idx, job in pending:
             sites = list(job["task"].get("sites") or ["shopping_admin"])
             if len(sites) > 1:
                 multi_site_jobs.append((idx, job))
             else:
-                lanes.setdefault(str(sites[0]), []).append((idx, job))
-        if lanes:
-            max_workers = min(concurrency, len(lanes))
+                by_site.setdefault(str(sites[0]), []).append((idx, job))
+
+        active_lanes: list[list[tuple[int, dict[str, Any]]]] = []
+        for site, site_jobs in by_site.items():
+            slots = (site_slots or {}).get(site)
+            if not slots:
+                active_lanes.append(site_jobs)
+                continue
+            slot_lanes: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in slots]
+            for pos, (idx, job) in enumerate(site_jobs):
+                slot_idx = pos % len(slots)
+                slot = slots[slot_idx]
+                bound = dict(job)
+                bound[_SITE_URL_JOB_KEYS[site]] = slot["url"]
+                bound["containers"] = {site: slot["container"]}
+                slot_lanes[slot_idx].append((idx, bound))
+            active_lanes.extend(lane for lane in slot_lanes if lane)
+
+        if active_lanes:
+            max_workers = min(concurrency, len(active_lanes))
             with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in lanes.values()]
+                futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in active_lanes]
                 for fut in as_completed(futs):
                     for idx, res in fut.result():
                         ordered_results[idx] = res
-        for idx, job in multi_site_jobs:
-            res = worker_fn(job)
-            ordered_results[idx] = res
-            print(
-                f"[{res['condition']}] {res['task_id']} (rep {res.get('repeat_idx', 0)}) -> "
-                f"passed={res['passed']} steps={res['steps']} ({res['elapsed_s']}s)",
-                flush=True,
+
+        if multi_site_jobs:
+            involved_sites = sorted(
+                {str(s) for _i, job in multi_site_jobs for s in (job["task"].get("sites") or [])}
             )
+            has_all_slots = bool(site_slots) and all(site_slots.get(s) for s in involved_sites)
+            n_sets = min(len(site_slots[s]) for s in involved_sites) if (has_all_slots and site_slots) else 0
+            if n_sets > 1 and concurrency > 1 and site_slots is not None:
+                multi_lanes: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in range(n_sets)]
+                for pos, (idx, job) in enumerate(multi_site_jobs):
+                    set_idx = pos % n_sets
+                    bound = dict(job)
+                    bound["containers"] = {s: site_slots[s][set_idx]["container"] for s in involved_sites}
+                    for s in involved_sites:
+                        bound[_SITE_URL_JOB_KEYS[s]] = site_slots[s][set_idx]["url"]
+                    multi_lanes[set_idx].append((idx, bound))
+                active_multi = [lane for lane in multi_lanes if lane]
+                max_workers = min(concurrency, len(active_multi))
+                with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                    futs = [executor.submit(_run_site_lane, lane_jobs, worker_fn) for lane_jobs in active_multi]
+                    for fut in as_completed(futs):
+                        for idx, res in fut.result():
+                            ordered_results[idx] = res
+            else:
+                for idx, job in multi_site_jobs:
+                    bound = dict(job)
+                    if has_all_slots and site_slots is not None:
+                        bound["containers"] = {s: site_slots[s][0]["container"] for s in involved_sites}
+                        for s in involved_sites:
+                            bound[_SITE_URL_JOB_KEYS[s]] = site_slots[s][0]["url"]
+                    res = worker_fn(bound)
+                    ordered_results[idx] = res
+                    print(
+                        f"[{res['condition']}] {res['task_id']} (rep {res.get('repeat_idx', 0)}) -> "
+                        f"passed={res['passed']} steps={res['steps']} ({res['elapsed_s']}s)",
+                        flush=True,
+                    )
     else:
         with ProcessPoolExecutor(max_workers=concurrency) as executor:
             future_to_idx = {executor.submit(worker_fn, job): idx for idx, job in pending}
@@ -603,6 +703,12 @@ def main() -> None:
     parser.add_argument("--admin-url", type=str, default=DEFAULT_ADMIN_URL, help="WebArena shopping_admin URL.")
     parser.add_argument("--gitlab-url", type=str, default=DEFAULT_GITLAB_URL, help="WebArena gitlab base URL.")
     parser.add_argument("--reddit-url", type=str, default=DEFAULT_REDDIT_URL, help="WebArena reddit base URL.")
+    parser.add_argument(
+        "--slot-config",
+        type=Path,
+        default=None,
+        help="Optional YAML defining multi-container site slots for WebArena concurrency.",
+    )
     parser.add_argument(
         "--snapshot-dir",
         type=Path,
@@ -652,8 +758,22 @@ def main() -> None:
         for site in (task.get("sites") or [])
         if site in ("shopping_admin", "shopping", "gitlab", "reddit")
     }
+    site_slots: dict[str, list[dict[str, str]]] | None = None
+    if webarena_sites or args.slot_config is not None:
+        site_slots = load_site_slots(
+            args.slot_config,
+            shop_url=args.shop_url,
+            admin_url=args.admin_url,
+            gitlab_url=args.gitlab_url,
+            reddit_url=args.reddit_url,
+        )
     if webarena_sites and not args.no_reset:
-        mgr = WebArenaStateManager(args.snapshot_dir)
+        primary_containers = (
+            {s: site_slots[s][0]["container"] for s in site_slots}
+            if site_slots is not None
+            else None
+        )
+        mgr = WebArenaStateManager(args.snapshot_dir, containers=primary_containers)
         for site in sorted(webarena_sites):
             snap = mgr.capture_baseline(site)
             print(f"Baseline snapshot ready for {site}: {snap}", flush=True)
@@ -685,7 +805,12 @@ def main() -> None:
                 })
 
     t_wall0 = time.perf_counter()
-    results = run_batch_jobs(jobs=jobs, concurrency=args.concurrency, resume=args.resume)
+    results = run_batch_jobs(
+        jobs=jobs,
+        concurrency=args.concurrency,
+        resume=args.resume,
+        site_slots=site_slots,
+    )
     wall_time_s = round(time.perf_counter() - t_wall0, 2)
 
     by_cond: dict[str, dict[str, Any]] = {}

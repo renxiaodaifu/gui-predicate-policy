@@ -275,6 +275,8 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     gl_rule = registry.match("http://localhost:8023/explore/projects?sort=stars_desc")
     assert gl_rule is not None and gl_rule.name == "explore_projects"
     assert gl_rule.entity_id_selector == ".project-name"
+    gl_det = registry.match("http://localhost:18023/root/project-x")
+    assert gl_det is not None and gl_det.name == "project_detail"
     rd_rule = registry.match("http://localhost:9999/f/books/top")
     assert rd_rule is not None and rd_rule.name == "forum_list"
     rd_det = registry.match("http://localhost:9999/f/books/81371/some-post")
@@ -287,6 +289,7 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert has_detail_navigation({"steps": [{"url": "http://localhost:7780/admin/sales/order/"}, {"url": "http://localhost:7780/admin/sales/order/view/order_id/12/"}]})
     assert has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/prod-1.html"}]})
     assert has_detail_navigation({"steps": [{"url": "http://localhost:9999/f/books/top"}, {"url": "http://localhost:9999/f/books/81371/title"}]})
+    assert has_detail_navigation({"steps": [{"url": "http://localhost:18023/explore/projects"}, {"url": "http://localhost:18023/root/project-x"}]})
     assert not has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/cat.html"}]})
 
     fake_raw = [
