@@ -615,7 +615,7 @@ def test_gitlab_and_reddit_sort_controls_and_issue_timestamps() -> None:
         extract_and_transform_page(page, r_di, store_di, cfg, shuffle_seed=1)
         assert set(store_di.private_attrs) == {"created_at", "updated_at"}
         assert store_di.items[0].private_values["updated_at"] > store_di.items[0].private_values["created_at"]
-        assert page.locator("#sort-btn").get_attribute("disabled") == "true"
+        assert page.locator("#sort-btn").is_disabled()
         assert page.locator("a.reverse-sort-btn").get_attribute("disabled") == "true"
 
         # 3. Reddit forum_list disables Hot dropdown and most_commented menu item
@@ -639,7 +639,7 @@ def test_gitlab_and_reddit_sort_controls_and_issue_timestamps() -> None:
         r_rd = registry.match("http://localhost:9999/f/books")
         assert r_rd is not None and r_rd.name == "forum_list"
         extract_and_transform_page(page, r_rd, PrivateStateStore(), cfg, shuffle_seed=1)
-        assert page.locator("button.dropdown__toggle.tab").get_attribute("disabled") == "true"
+        assert page.locator("button.dropdown__toggle.tab").is_disabled()
         assert page.locator("a.menu-item[href*='/most_commented']").get_attribute("disabled") == "true"
 
         browser.close()
