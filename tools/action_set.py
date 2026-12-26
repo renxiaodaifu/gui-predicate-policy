@@ -261,7 +261,7 @@ COMBINED_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "action_text": {
                     "type": "string",
-                    "description": "Optional visible label or aria-label of the target control inside each matched item (e.g., 'Approve', 'View'). May be omitted for 'checkbox'.",
+                    "description": "Optional visible label or aria-label of the target control inside each matched item (e.g., 'Approve', 'View'). May be omitted for 'checkbox' or for 'link' (omitting it clicks the row's primary detail link).",
                 },
                 "followup_click_bid": {
                     "type": "string",
@@ -395,6 +395,7 @@ class PageSchemaContext:
     valid_bids: frozenset[str]
     allow_item_actions: bool = True
     public_records: tuple[dict[str, str], ...] = ()
+    row_detail_link: str = ""
 
 
 def _is_int(val: Any) -> bool:
@@ -719,22 +720,42 @@ class ActionRouter:
                         item_locator = page.locator(f'[data-item-id="{item_id}"]')
                         if item_locator.count() == 0:
                             break
-                        ctrl = (
-                            item_locator.get_by_role(action_role, name=action_text)
-                            if action_text
-                            else item_locator.get_by_role(action_role)
-                        )
                         if action_role == "checkbox":
+                            ctrl = (
+                                item_locator.get_by_role(action_role, name=action_text)
+                                if action_text
+                                else item_locator.get_by_role(action_role)
+                            )
                             target = ctrl.first if ctrl.count() > 0 else item_locator.locator("input[type='checkbox']").first
                             if target.count() == 0:
                                 continue
                             target.evaluate("el => { if (!el.checked) el.click(); }")
+                        elif action_role == "link":
+                            if action_text:
+                                ctrl = item_locator.get_by_role("link", name=action_text)
+                                if ctrl.count() > 0:
+                                    target = ctrl.first
+                                elif page_ctx.row_detail_link:
+                                    target = item_locator.locator(page_ctx.row_detail_link).first
+                                else:
+                                    continue
+                            elif page_ctx.row_detail_link:
+                                target = item_locator.locator(page_ctx.row_detail_link).first
+                            else:
+                                target = item_locator.get_by_role("link").first
+                            if target.count() == 0:
+                                continue
+                            target.click(timeout=5000)
+                            break
                         else:
+                            ctrl = (
+                                item_locator.get_by_role(action_role, name=action_text)
+                                if action_text
+                                else item_locator.get_by_role(action_role)
+                            )
                             if ctrl.count() == 0:
                                 continue
                             ctrl.first.click(timeout=5000)
-                            if action_role == "link":
-                                break
                     followup_bid = arguments.get("followup_click_bid")
                     if followup_bid is not None:
                         page.locator(f'[bid="{followup_bid}"]').first.click(timeout=5000)

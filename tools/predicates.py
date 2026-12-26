@@ -88,7 +88,7 @@ def eval_top_k(
         raise ValueError(f"Invalid order: {order!r}")
     _require_private_attr(store, attr)
     candidates = _filter_by_public(store, public_filter)
-    ranked = sorted(candidates, key=lambda it: it.private_values[attr], reverse=(order == "desc"))
+    ranked = sorted(candidates, key=lambda it: (it.private_values[attr], it.entity_id), reverse=(order == "desc"))
     selected = ranked[:k]
     selected.sort(key=lambda it: it.render_index)
     return [it.item_id for it in selected]
@@ -110,7 +110,7 @@ def eval_nth(
     candidates = _filter_by_public(store, public_filter)
     if n > len(candidates):
         return None
-    ranked = sorted(candidates, key=lambda it: it.private_values[attr], reverse=(order == "desc"))
+    ranked = sorted(candidates, key=lambda it: (it.private_values[attr], it.entity_id), reverse=(order == "desc"))
     return ranked[n - 1].item_id
 
 

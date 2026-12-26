@@ -81,3 +81,31 @@ def test_count_public_candidates() -> None:
     assert count_public_candidates(records, {"status": "Pending"}) == 2
     assert count_public_candidates(records, {"invoice_no": "INV-1"}) == 1
     assert count_public_candidates(records, {"status": "Closed"}) == 0
+
+
+def test_top_k_and_nth_tie_breaking_by_entity_id() -> None:
+    """Verify ties on private values break deterministically on public entity_id regardless of render order."""
+    items_fwd = [
+        ItemRecord("I1", "000000187", render_index=0, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+        ItemRecord("I2", "000000188", render_index=1, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+        ItemRecord("I3", "000000189", render_index=2, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+    ]
+    items_rev = [
+        ItemRecord("I1", "000000189", render_index=0, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+        ItemRecord("I2", "000000187", render_index=1, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+        ItemRecord("I3", "000000188", render_index=2, public_values={"status": "Pending"}, private_values={"purchase_date": 1000.0}),
+    ]
+
+    store_fwd = PrivateStateStore()
+    store_fwd.update_page_items("sa_orders", ["status"], ["purchase_date"], items_fwd)
+    store_rev = PrivateStateStore()
+    store_rev.update_page_items("sa_orders", ["status"], ["purchase_date"], items_rev)
+
+    assert eval_top_k(store_fwd, "purchase_date", k=1, order="desc") == ["I3"]  # 000000189
+    assert eval_top_k(store_rev, "purchase_date", k=1, order="desc") == ["I1"]  # 000000189
+    assert eval_top_k(store_fwd, "purchase_date", k=1, order="asc") == ["I1"]   # 000000187
+    assert eval_top_k(store_rev, "purchase_date", k=1, order="asc") == ["I2"]   # 000000187
+    assert eval_nth(store_fwd, "purchase_date", n=2, order="desc") == "I2"      # 000000188
+    assert eval_nth(store_rev, "purchase_date", n=2, order="desc") == "I3"      # 000000188
+    assert eval_nth(store_fwd, "purchase_date", n=2, order="asc") == "I2"       # 000000188
+    assert eval_nth(store_rev, "purchase_date", n=2, order="asc") == "I3"       # 000000188

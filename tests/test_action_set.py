@@ -577,3 +577,79 @@ def test_combined_fill_and_submit_invalid_dom_target_returns_ok() -> None:
         )
         assert res_disabled == {"status": "OK"}
         browser.close()
+
+
+def test_combined_item_action_link_fallback_to_row_detail_link() -> None:
+    """Verify action_role='link' falls back to row_detail_link when action_text is omitted or unmatched."""
+    import contextlib
+    import sys
+
+    from playwright.sync_api import sync_playwright
+
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
+
+    policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
+    router = ActionRouter(config=_make_config(combined=True, budget=False), policy=policy)
+    store = _sample_store()
+    ctx = PageSchemaContext(
+        resource_id="l1_invoice_001",
+        public_columns=frozenset({"invoice_no", "status"}),
+        private_attrs=frozenset({"amount"}),
+        item_ids=frozenset({"I1", "I2", "I3"}),
+        valid_bids=frozenset(),
+        allow_item_actions=True,
+        public_records=(
+            {"invoice_no": "INV-1", "status": "Pending"},
+            {"invoice_no": "INV-2", "status": "Open"},
+            {"invoice_no": "INV-3", "status": "Pending"},
+        ),
+        row_detail_link="a.primary-detail",
+    )
+
+    html = """
+    <div data-item-id="I2">
+      <a class="author" href="#author" onclick="window.__clicked='author'; return false;">Alice</a>
+      <a class="primary-detail" href="#detail" onclick="window.__clicked='detail'; return false;">Order #2</a>
+    </div>
+    """
+    with pw_ctx as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        # 1. Omitted action_text selects row_detail_link instead of the earlier unrelated link.
+        page.set_content(html)
+        res_omit = router.execute(
+            "combined_item_action",
+            {
+                "selector": {"predicate": "top_k", "attr": "amount", "k": 1},
+                "action_role": "link",
+            },
+            ctx,
+            store,
+            page=page,
+        )
+        assert res_omit == {"status": "OK"}
+        assert page.evaluate("() => window.__clicked") == "detail"
+
+        # 2. Unmatched action_text falls back to row_detail_link.
+        page.set_content(html)
+        res_miss = router.execute(
+            "combined_item_action",
+            {
+                "selector": {"predicate": "top_k", "attr": "amount", "k": 1},
+                "action_role": "link",
+                "action_text": "View Details",
+            },
+            ctx,
+            store,
+            page=page,
+        )
+        assert res_miss == {"status": "OK"}
+        assert page.evaluate("() => window.__clicked") == "detail"
+
+        browser.close()

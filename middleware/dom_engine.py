@@ -129,12 +129,18 @@ _TRANSFORM_TABLE_JS = """
   }
 
   // 1. Reorder rows within their shared parent (preserving listeners & trailing pagination).
-  if (!preserveOrder && rowParent && rows.length > 0) {
+  if (rowParent && rows.length > 0) {
     const lastRow = rows[rows.length - 1];
-    const anchor = lastRow.parentElement === rowParent ? lastRow.nextSibling : null;
-    for (const eid of orderedEntityIds) {
-      const row = rowByEntity.get(eid);
-      if (row && row.parentElement === rowParent) rowParent.insertBefore(row, anchor);
+    const origAnchor = lastRow.parentElement === rowParent ? lastRow.nextSibling : null;
+    if (!preserveOrder || maskValues) {
+      rowParent.__origRows = rows.slice();
+      rowParent.__origAnchor = origAnchor;
+    }
+    if (!preserveOrder) {
+      for (const eid of orderedEntityIds) {
+        const row = rowByEntity.get(eid);
+        if (row && row.parentElement === rowParent) rowParent.insertBefore(row, origAnchor);
+      }
     }
   }
 
@@ -185,10 +191,11 @@ _TRANSFORM_TABLE_JS = """
             el.value = "[MASK]";
             el.removeAttribute("value");
           } else {
-            const curText = el.textContent.trim();
+            const textTarget = el.querySelector(".data-grid-cell-content") || el;
+            const curText = textTarget.textContent.trim();
             if (curText !== "[MASK]" && !/^█+$/.test(curText)) {
               const origLen = curText.length;
-              el.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
+              textTarget.textContent = preserveLength ? "█".repeat(Math.max(1, origLen)) : "[MASK]";
             }
           }
           if (!preserveBarHeight && el.matches(".rating-result")) {
@@ -267,6 +274,42 @@ _TRANSFORM_TABLE_JS = """
           el.disabled = true;
         }
       }
+    }
+  }
+
+  // 5. Restore original row order before Magento Admin Knockout.js grid refreshes.
+  if (document.querySelector(".admin__data-grid-outer-wrap") && rowParent && rowParent.__origRows) {
+    if (rowParent.__koRestoreAbort) rowParent.__koRestoreAbort.abort();
+    const koAbort = new AbortController();
+    rowParent.__koRestoreAbort = koAbort;
+    const origAnchor = rowParent.__origAnchor || null;
+    const restoreKoRows = () => {
+      koAbort.abort();
+      const origRows = rowParent.__origRows || [];
+      const anc = origAnchor && origAnchor.parentElement === rowParent ? origAnchor : null;
+      for (const r of origRows) {
+        r.removeAttribute("data-masked");
+        r.removeAttribute("data-item-id");
+        r.removeAttribute("data-entity-id");
+        const badge = r.querySelector(".item-id-badge");
+        if (badge) badge.remove();
+        if (r.parentElement === rowParent) rowParent.insertBefore(r, anc);
+      }
+      delete rowParent.__origRows;
+      delete rowParent.__origAnchor;
+    };
+    const clickSelectors = [
+      "button[data-action='grid-filter-apply']",
+      ".action-clear",
+      ".admin__data-grid-pager button",
+    ];
+    for (const sel of clickSelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        el.addEventListener("click", restoreKoRows, { capture: true, once: true, signal: koAbort.signal });
+      }
+    }
+    for (const el of document.querySelectorAll(".admin__data-grid-pager select")) {
+      el.addEventListener("change", restoreKoRows, { capture: true, once: true, signal: koAbort.signal });
     }
   }
 }

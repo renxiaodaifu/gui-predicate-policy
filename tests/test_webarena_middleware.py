@@ -475,3 +475,102 @@ def test_commit_b_detail_and_sidebar_masking() -> None:
         assert all(x["t"] == "[MASK]" and "js-timeago" not in x["cls"] and x["dt"] is None and x["title"] is None and x["toggle"] is None for x in times)
 
         browser.close()
+
+
+def test_magento_knockout_grid_restore_and_cell_content_preservation() -> None:
+    """Verify Magento Admin Knockout grid preserves .data-grid-cell-content and restores row order before filter apply."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private_basic_tool_budget")
+    rule = registry.match("http://localhost:7780/admin/sales/order/")
+    assert rule is not None and rule.name == "orders_grid"
+
+    html = """
+    <!doctype html><html><body>
+    <button data-action="grid-filter-apply" type="button">Apply Filters</button>
+    <div class="admin__data-grid-outer-wrap">
+      <div class="admin__data-grid-wrap">
+        <table class="data-grid">
+          <tbody>
+            <tr class="data-row" id="row-1">
+              <td><input type="checkbox" data-action="select-row" /></td>
+              <td><div class="data-grid-cell-content">000000101</div></td>
+              <td>Main</td>
+              <td><div class="data-grid-cell-content">May 14, 2023 3:12:45 PM</div></td>
+              <td><div class="data-grid-cell-content">Alice</div></td>
+              <td><div class="data-grid-cell-content">Alice</div></td>
+              <td><div class="data-grid-cell-content">$450.00</div></td>
+              <td><div class="data-grid-cell-content">$450.00</div></td>
+              <td><div class="data-grid-cell-content">Pending</div></td>
+              <td><a class="action-menu-item" href="/view/101/">View</a></td>
+            </tr>
+            <tr class="data-row" id="row-2">
+              <td><input type="checkbox" data-action="select-row" /></td>
+              <td><div class="data-grid-cell-content">000000102</div></td>
+              <td>Main</td>
+              <td><div class="data-grid-cell-content">May 15, 2023 4:20:00 PM</div></td>
+              <td><div class="data-grid-cell-content">Bob</div></td>
+              <td><div class="data-grid-cell-content">Bob</div></td>
+              <td><div class="data-grid-cell-content">$1,250.50</div></td>
+              <td><div class="data-grid-cell-content">$1,250.50</div></td>
+              <td><div class="data-grid-cell-content">Complete</div></td>
+              <td><a class="action-menu-item" href="/view/102/">View</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    </body></html>
+    """
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(html)
+
+        store = PrivateStateStore()
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=17)
+
+        # .data-grid-cell-content nodes are preserved while their text is masked.
+        assert page.locator("td:nth-child(8) .data-grid-cell-content").count() == 2
+        assert page.locator("tbody.__origRows").count() == 0
+        assert page.evaluate(
+            "() => Array.isArray(document.querySelector('table.data-grid tbody').__origRows) "
+            "&& document.querySelector('table.data-grid tbody').__origRows.length === 2"
+        )
+
+        # Bubble-phase handler simulates Knockout refreshing cells in-place after clicking Apply Filters.
+        page.evaluate("""() => {
+          document.querySelector("button[data-action='grid-filter-apply']").addEventListener("click", () => {
+            const rows = Array.from(document.querySelectorAll("table.data-grid tbody tr.data-row"));
+            window.__stateAtKoClick = rows.map(r => ({
+              id: r.id,
+              masked: r.getAttribute("data-masked"),
+              eid: r.getAttribute("data-entity-id"),
+              badges: r.querySelectorAll(".item-id-badge").length,
+            }));
+            // Simulate Knockout updating the two rows in-place.
+            rows[0].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000302";
+            rows[0].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "Apr 19, 2023 7:41:29 PM";
+            rows[0].querySelector("td:nth-child(5) .data-grid-cell-content").textContent = "Jane Doe";
+            rows[0].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$183.50";
+            rows[1].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000116";
+            rows[1].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "Mar 20, 2023 9:21:02 PM";
+            rows[1].querySelector("td:nth-child(5) .data-grid-cell-content").textContent = "Jane Doe";
+            rows[1].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$148.40";
+          });
+        }""")
+
+        page.locator("button[data-action='grid-filter-apply']").click()
+        state_at_ko = page.evaluate("() => window.__stateAtKoClick")
+        assert [r["id"] for r in state_at_ko] == ["row-1", "row-2"]
+        assert all(r["masked"] is None and r["eid"] is None and r["badges"] == 0 for r in state_at_ko)
+
+        # Next _hooked_get_obs re-extracts and re-masks the refreshed rows.
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=17)
+        assert {it.entity_id: it.private_values["grand_total"] for it in store.items} == {
+            "000000302": 183.5,
+            "000000116": 148.4,
+        }
+        assert "$183.50" not in page.locator("body").inner_text()
+        assert page.locator(".item-id-badge").count() == 2
+
+        browser.close()

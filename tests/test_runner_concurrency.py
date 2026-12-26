@@ -166,3 +166,48 @@ def test_webarena_multi_slot_dispatch_and_multi_site_sets() -> None:
     for r in gl_rd_res:
         assert r["gitlab_url"] == expected_urls[r["containers"]["gitlab"]]
         assert r["reddit_url"] == expected_urls[r["containers"]["reddit"]]
+
+
+def test_browser_ui_tools_include_press_select_and_tab_focus() -> None:
+    """Verify the 3 newly added BrowserGym UI tools exist and map to valid BrowserGym actions."""
+    from runner.run_experiment import _BROWSER_UI_OPENAI_TOOLS, _browser_ui_tool_to_action
+
+    names = [t["function"]["name"] for t in _BROWSER_UI_OPENAI_TOOLS]
+    for expected in ("click", "fill", "scroll", "go_back", "send_msg_to_user", "noop", "keyboard_press", "select_option", "tab_focus"):
+        assert expected in names
+
+    assert _browser_ui_tool_to_action("keyboard_press", {"bid": "42", "key": "Enter"}) == "press('42', 'Enter')"
+    assert _browser_ui_tool_to_action("select_option", {"bid": "12", "option": "Pending"}) == "select_option('12', 'Pending')"
+    assert _browser_ui_tool_to_action("tab_focus", {"index": 1}) == "tab_focus(1)"
+
+
+def test_format_axtree_for_prompt_viewport_after_scroll(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify oversized AXTree switches to filter_visible_only=True only in tool mode after scroll(...)."""
+    import runner.run_experiment as mod
+
+    calls: list[bool] = []
+
+    def _fake_flatten(_tree: Any, extra_properties: Any = None, filter_visible_only: bool = False) -> str:
+        calls.append(filter_visible_only)
+        return "VISIBLE" if filter_visible_only else "X" * 17000
+
+    monkeypatch.setattr(mod, "flatten_axtree_to_str", _fake_flatten)
+    obs = {"axtree_object": {}, "extra_element_properties": {}}
+
+    # Tool mode + scroll(...) + >16000 chars -> switches to viewport-only.
+    calls.clear()
+    out_scroll = mod._format_axtree_for_prompt(obs, is_tool_mode=True, last_action="scroll(0, 500)")
+    assert out_scroll == "VISIBLE"
+    assert calls == [False, True]
+
+    # Non-tool mode + scroll(...) -> unchanged (full tree truncated).
+    calls.clear()
+    out_orig = mod._format_axtree_for_prompt(obs, is_tool_mode=False, last_action="scroll(0, 500)")
+    assert out_orig.endswith("...[truncated]")
+    assert calls == [False]
+
+    # Tool mode + click(...) -> unchanged (full tree truncated).
+    calls.clear()
+    out_click = mod._format_axtree_for_prompt(obs, is_tool_mode=True, last_action="click('12')")
+    assert out_click.endswith("...[truncated]")
+    assert calls == [False]

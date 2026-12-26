@@ -61,7 +61,7 @@ Local Query Tools (`basic-tool` mode):
 - Use function calls for ALL actions in this mode:
   1. Call `query_*` tools (`query_top_k`, `query_nth`, `query_filter`, `query_count`, `query_sum`, `query_cmp`) to query private attributes locally. Each query consumes budget, so avoid redundant calls.
   2. For `public_filter`, only pass PUBLIC column names listed in `Page public columns` (never private attributes).
-  3. After receiving `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree (e.g., `click(bid="39")`, `fill(bid="55", value="4")`).
+  3. After receiving `item_ids`, `item_id`, or an aggregate value in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `keyboard_press`, `select_option`, `scroll`, `go_back`, `tab_focus`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree (e.g., `click(bid="39")`, `fill(bid="55", value="4")`).
   4. On paginated multi-page tables (e.g., 20-row admin orders grid), when querying a specific public entity, first filter using the page's public column filters before invoking privacy tools.
 """
 
@@ -73,7 +73,7 @@ Atomic Combined Tools (`combined-tool` mode):
   2. `combined_item_action` evaluates `selector` (`top_k`, `nth`, or `filter`) locally and atomically clicks/checks the control inside each matched row (`action_role` + optional `action_text`), optionally clicking a page-level `followup_click_bid` (such as a bulk submit button) in the same step.
   3. `combined_fill_and_submit` evaluates `count` or `sum`, formats via `template`, fills `input_bid`, and clicks `submit_bid` atomically.
   4. Both tools always return `{"status": "OK"}` once executed (even if 0 items matched). Verify attribute names, `public_filter` keys (PUBLIC columns only), thresholds, and `bid`s carefully before calling, and do NOT retry blindly after `OK`.
-  5. For non-private actions (e.g., clicking 'Approve' on a detail page after navigating with `combined_item_action`, or tasks using only a public ID), call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) directly.
+  5. For non-private actions (e.g., clicking 'Approve' on a detail page after navigating with `combined_item_action`, or tasks using only a public ID), call the browser UI tools (`click`, `fill`, `keyboard_press`, `select_option`, `scroll`, `go_back`, `tab_focus`, `send_msg_to_user`, `noop`) directly.
   6. `combined_item_action` only operates on controls/links already present inside the matched row on the current page; if the target action button (e.g., Star) is located inside the item's detail page, first delegate clicking the row link to enter the detail page and then execute the action there.
   7. On paginated multi-page tables (e.g., 20-row admin orders grid), when querying a specific public entity, first filter using the page's public column filters before invoking privacy tools.
 """
@@ -157,6 +157,53 @@ _BROWSER_UI_OPENAI_TOOLS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "additionalProperties": False, "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "keyboard_press",
+            "description": "Press a keyboard key or shortcut while focused on the element with the given BrowserGym string bid.",
+            "parameters": {
+                "type": "object",
+                "required": ["bid", "key"],
+                "additionalProperties": False,
+                "properties": {
+                    "bid": {"type": "string", "description": "String bid of the element to press the key on."},
+                    "key": {"type": "string", "description": "Key name or shortcut, e.g. 'Enter', 'Tab', 'Backspace'."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "select_option",
+            "description": "Select an option in a <select> dropdown by its BrowserGym string bid.",
+            "parameters": {
+                "type": "object",
+                "required": ["bid", "option"],
+                "additionalProperties": False,
+                "properties": {
+                    "bid": {"type": "string", "description": "String bid of the select element."},
+                    "option": {"type": "string", "description": "Visible label or value of the option to select."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tab_focus",
+            "description": "Switch focus to the browser tab at the given 0-based index.",
+            "parameters": {
+                "type": "object",
+                "required": ["index"],
+                "additionalProperties": False,
+                "properties": {
+                    "index": {"type": "integer", "minimum": 0, "description": "0-based index of the tab to focus."},
+                },
+            },
+        },
+    },
 ]
 
 
@@ -166,10 +213,16 @@ def _browser_ui_tool_to_action(tool_name: str, args: dict[str, Any]) -> str | No
         return f"click({str(args.get('bid', ''))!r})"
     if tool_name == "fill":
         return f"fill({str(args.get('bid', ''))!r}, {str(args.get('value', ''))!r})"
+    if tool_name == "keyboard_press":
+        return f"press({str(args.get('bid', ''))!r}, {str(args.get('key', ''))!r})"
+    if tool_name == "select_option":
+        return f"select_option({str(args.get('bid', ''))!r}, {str(args.get('option', ''))!r})"
     if tool_name == "scroll":
         return f"scroll({int(args.get('delta_x', 0))}, {int(args.get('delta_y', 500))})"
     if tool_name == "go_back":
         return "go_back()"
+    if tool_name == "tab_focus":
+        return f"tab_focus({int(args.get('index', 0))})"
     if tool_name == "send_msg_to_user":
         return f"send_msg_to_user({str(args.get('text', ''))!r})"
     if tool_name == "noop":
@@ -226,6 +279,30 @@ def _extract_action(raw_text: str) -> str:
         if stripped and not stripped.startswith("#"):
             return stripped
     return "noop()"
+
+
+def _format_axtree_for_prompt(
+    obs: dict[str, Any],
+    *,
+    is_tool_mode: bool,
+    last_action: str,
+    max_chars: int = 16000,
+) -> str:
+    """Flatten AXTree for prompt, switching to viewport-only after scroll in tool mode."""
+    axtree_str = flatten_axtree_to_str(
+        obs["axtree_object"],
+        extra_properties=obs.get("extra_element_properties"),
+    )
+    if len(axtree_str) > max_chars:
+        if is_tool_mode and last_action.startswith("scroll("):
+            axtree_str = flatten_axtree_to_str(
+                obs["axtree_object"],
+                extra_properties=obs.get("extra_element_properties"),
+                filter_visible_only=True,
+            )
+        if len(axtree_str) > max_chars:
+            axtree_str = axtree_str[:max_chars] + "\n...[truncated]"
+    return axtree_str
 
 
 def run_single_task(
@@ -302,12 +379,11 @@ def run_single_task(
     try:
         obs, _info = env.reset(seed=int(task.get("seed", 0)))
         for step_i in range(max_steps):
-            axtree_str = flatten_axtree_to_str(
-                obs["axtree_object"],
-                extra_properties=obs.get("extra_element_properties"),
+            axtree_str = _format_axtree_for_prompt(
+                obs,
+                is_tool_mode=bool(privacy_tools),
+                last_action=history[-1] if history else "",
             )
-            if len(axtree_str) > 16000:
-                axtree_str = axtree_str[:16000] + "\n...[truncated]"
 
             schema_hint = ""
             if privacy_tools:

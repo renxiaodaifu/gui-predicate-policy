@@ -75,6 +75,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self._store_snapshots: list[dict[str, Any]] = []
         self._ledger_events: list[dict[str, Any]] = []
         self._last_transform_summary: dict[str, Any] = {}
+        self._last_row_detail_link: str = ""
         self._last_valid_bids: frozenset[str] = frozenset()
         self._flushed = False
 
@@ -120,6 +121,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
                     config=self.config,
                     shuffle_seed=self.shuffle_seed,
                 )
+                self._last_row_detail_link = rule.row_detail_link if rule is not None else ""
                 break
             except Exception as exc:
                 if attempt == 0 and "Execution context was destroyed" in str(exc):
@@ -143,6 +145,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
             valid_bids=self._last_valid_bids,
             allow_item_actions=is_table,
             public_records=tuple(dict(it.public_values) for it in self.store.items),
+            row_detail_link=self._last_row_detail_link if is_table else "",
         )
 
     def _save_screenshot(self, obs: dict[str, Any], step_idx: int) -> str | None:
@@ -190,6 +193,7 @@ class PrivacyMiddlewareWrapper(gym.Wrapper):
         self._cloud_steps = []
         self._store_snapshots = []
         self._ledger_events = []
+        self._last_row_detail_link = ""
         self._last_valid_bids = frozenset()
         self._flushed = False
 
