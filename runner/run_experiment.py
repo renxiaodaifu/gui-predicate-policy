@@ -235,7 +235,7 @@ Local Privacy-Aware Assistant (`private-local-llm` mode):
 - Private numeric values on the page are masked (`[MASK]`). Each table row has an opaque handle `[I1]`, `[I2]`, ... shown in the accessibility tree and screenshot.
 - Use function calls for ALL actions in this mode:
   1. Call `ask_local_llm(question=...)` to ask the local assistant for the minimal information needed to complete the task (e.g., which `item_id` satisfies the task condition or the required aggregate value).
-  2. After receiving `answer` in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `scroll`, `go_back`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree.
+  2. After receiving `answer` in `Previous actions & tool receipts`, call the browser UI tools (`click`, `fill`, `keyboard_press`, `select_option`, `scroll`, `go_back`, `tab_focus`, `send_msg_to_user`, `noop`) with the exact string `bid` from the accessibility tree.
 """
 
 
