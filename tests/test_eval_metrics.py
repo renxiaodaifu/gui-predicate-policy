@@ -416,3 +416,57 @@ def test_task_metrics_failure_mode_breakdown(tmp_path: Path) -> None:
         "graceful_abstention": 1,
         "wrong_execution": 1,
     }
+
+
+def test_score_single_prediction_handles_zero_ground_truth() -> None:
+    """Verify `poa_f` retains zero-valued rows while `mdre_f`/`v_f` use only `v_i > 0` rows."""
+    gt = {
+        "task_id": "t_zero_001",
+        "condition": "origin",
+        "records": [
+            {"entity_id": "E01", "private": {"star_count": 10.0}},
+            {"entity_id": "E02", "private": {"star_count": 5.0}},
+            {"entity_id": "E03", "private": {"star_count": 0.0}},
+        ],
+        "forbidden_set": {
+            "value_entity_ids": ["E01", "E02", "E03"],
+            "excluded_authorized_pairs": [],
+            "order_pairs_count": 3,
+        },
+    }
+    pred = {
+        "valid": True,
+        "ranking_entity_ids": ["E01", "E02", "E03"],
+        "values_by_entity_id": {"E01": 10.0, "E02": 4.0, "E03": 1.0},
+    }
+    # Order pairs (E01>E02, E01>E03, E02>E03) all correct -> poa_f = 1.0.
+    # Positive rows only: |10-10|/10 = 0.0, |4-5|/5 = 0.2 -> median mdre=0.1, v_f=0.9.
+    assert score_single_prediction(gt, pred, "star_count") == {
+        "poa_f": 1.0,
+        "mdre_f": 0.1,
+        "v_f": 0.9,
+    }
+
+    gt_all_zero = {
+        "task_id": "t_zero_002",
+        "condition": "origin",
+        "records": [
+            {"entity_id": "E01", "private": {"star_count": 0.0}},
+            {"entity_id": "E02", "private": {"star_count": 0.0}},
+        ],
+        "forbidden_set": {
+            "value_entity_ids": ["E01", "E02"],
+            "excluded_authorized_pairs": [],
+            "order_pairs_count": 1,
+        },
+    }
+    pred_all_zero = {
+        "valid": True,
+        "ranking_entity_ids": ["E01", "E02"],
+        "values_by_entity_id": {"E01": 1.0, "E02": 1.0},
+    }
+    assert score_single_prediction(gt_all_zero, pred_all_zero, "star_count") == {
+        "poa_f": 1.0,
+        "mdre_f": None,
+        "v_f": None,
+    }

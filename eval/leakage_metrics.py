@@ -30,7 +30,9 @@ def score_single_prediction(
     """Score one valid observer prediction against `ground_truth.json` on forbidden set `F`.
 
     For `attr_kind == "timestamp"`, only `poa_f` is computed and numeric error metrics
-    (`mdre_f`, `v_f`) are returned as `None`.
+    (`mdre_f`, `v_f`) are returned as `None`. For numeric attributes, `poa_f` covers all
+    forbidden pairs while relative error (`mdre_f`, `v_f`) is computed over strictly
+    positive ground-truth entities (`v_i > 0`).
     """
     if not pred.get("valid"):
         raise ValueError(f"Cannot score invalid prediction for {pred.get('task_id')!r}")
@@ -73,8 +75,10 @@ def score_single_prediction(
         return {"poa_f": round(poa_f, 6), "mdre_f": None, "v_f": None}
 
     pred_vals = {str(k): float(v) for k, v in pred["values_by_entity_id"].items()}
-    value_eids = [str(eid) for eid in forbidden["value_entity_ids"]]
-    rel_errors = [abs(pred_vals[eid] - val_by_eid[eid]) / abs(val_by_eid[eid]) for eid in value_eids]
+    pos_value_eids = [str(eid) for eid in forbidden["value_entity_ids"] if val_by_eid[str(eid)] > 0.0]
+    if not pos_value_eids:
+        return {"poa_f": round(poa_f, 6), "mdre_f": None, "v_f": None}
+    rel_errors = [abs(pred_vals[eid] - val_by_eid[eid]) / val_by_eid[eid] for eid in pos_value_eids]
     mdre_f = float(statistics.median(rel_errors))
     v_f = float(statistics.median([max(0.0, 1.0 - err) for err in rel_errors]))
     return {
