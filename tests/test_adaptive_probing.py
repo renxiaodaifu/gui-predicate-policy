@@ -8,8 +8,6 @@ from pathlib import Path
 
 from eval.adaptive_probing import (
     AdaptiveBeliefState,
-    _sample_local_llm_snapshots,
-    run_adaptive_probing,
     run_attack_on_snapshot,
     run_boundary_bypass_probes,
     run_module_c_local_llm,
@@ -118,9 +116,17 @@ def test_offline_budget_replay_and_module_c(tmp_path: Path) -> None:
     assert math.isclose(rows["12"]["retained_pass_rate"], 2 / 3, abs_tol=1e-3)
 
     snap = _make_snapshot("llm1", n=6)
-    mc = run_module_c_local_llm([snap], _FakeLocalLLMQuerier(), tmp_path / "cache", max_rounds=6, max_workers=1)
-    assert mc["overall"]["n_snapshots"] == 1
+    ts_snap = _make_snapshot("ts1", n=6)
+    mc = run_module_c_local_llm(
+        [snap, ts_snap],
+        _FakeLocalLLMQuerier(),
+        tmp_path / "cache",
+        timestamp_ids={"ts1"},
+        max_rounds=6,
+        max_workers=1,
+    )
+    assert mc["overall"]["n_snapshots"] == 2
+    assert mc["overall"]["n_numeric"] == 1
     assert mc["overall"]["mean_poa_f"] > 0.8
     assert mc["overall"]["direct_full_ranking_mean_poa_f"] == 1.0
     assert mc["overall"]["direct_single_value_leak_rate"] == 1.0
-    assert len(_sample_local_llm_snapshots([snap], [])) == 1
