@@ -280,11 +280,11 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert gl_rule is not None and gl_rule.name == "explore_projects"
     assert gl_rule.entity_id_selector == ".project-name"
     gl_home = registry.match("http://localhost:8023/")
-    assert gl_home is not None and gl_home.name == "explore_projects"
+    assert gl_home is not None and gl_home.name == "my_projects_home" and gl_home.page_kind == "detail"
     gl_explore = registry.match("http://localhost:8023/explore")
     assert gl_explore is not None and gl_explore.name == "explore_projects"
     gl_home2 = registry.match("http://localhost:18023/")
-    assert gl_home2 is not None and gl_home2.name == "explore_projects"
+    assert gl_home2 is not None and gl_home2.name == "my_projects_home" and gl_home2.page_kind == "detail"
     shop_home = registry.match("http://localhost:7770/")
     assert shop_home is not None and shop_home.name == "home_page" and shop_home.page_kind == "detail"
     shop_acct = registry.match("http://localhost:7770/customer/account/")
@@ -572,5 +572,74 @@ def test_magento_knockout_grid_restore_and_cell_content_preservation() -> None:
         }
         assert "$183.50" not in page.locator("body").inner_text()
         assert page.locator(".item-id-badge").count() == 2
+
+        browser.close()
+
+
+def test_gitlab_and_reddit_sort_controls_and_issue_timestamps() -> None:
+    """Verify my_projects_home masking, dashboard_issues_list dual timestamps, and newly locked sort controls."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private")
+
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        # 1. GitLab / my_projects_home masks a.stars
+        page.set_content('<!doctype html><html><body><a class="stars" href="/p/starrers">42</a></body></html>')
+        r_home = registry.match("http://localhost:8023/")
+        assert r_home is not None and r_home.name == "my_projects_home"
+        extract_and_transform_page(page, r_home, PrivateStateStore(), cfg, shuffle_seed=1)
+        assert page.locator("a.stars").inner_text().strip() == "[MASK]"
+
+        # 2. GitLab /dashboard/issues extracts created_at + updated_at and disables listbox + reverse sort
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <div class="js-redirect-listbox"><button id="sort-btn" type="button">Created date</button></div>
+            <a class="reverse-sort-btn" href="?sort=created_asc">Asc</a>
+            <ul class="issues-list">
+              <li class="issue">
+                <span class="issuable-reference">#1</span>
+                <span class="issue-title-text"><a href="/i/1">Issue 1</a></span>
+                <span class="issuable-authored"><time class="js-timeago" datetime="2023-01-01T00:00:00Z">2023-01-01</time></span>
+                <span class="issuable-timestamp"><time class="js-timeago" datetime="2023-02-02T00:00:00Z">2023-02-02</time></span>
+              </li>
+            </ul>
+            </body></html>
+            """
+        )
+        r_di = registry.match("http://localhost:8023/dashboard/issues?scope=all&state=all&assignee_username=byteblaze")
+        assert r_di is not None and r_di.name == "dashboard_issues_list"
+        store_di = PrivateStateStore()
+        extract_and_transform_page(page, r_di, store_di, cfg, shuffle_seed=1)
+        assert set(store_di.private_attrs) == {"created_at", "updated_at"}
+        assert store_di.items[0].private_values["updated_at"] > store_di.items[0].private_values["created_at"]
+        assert page.locator("#sort-btn").get_attribute("disabled") == "true"
+        assert page.locator("a.reverse-sort-btn").get_attribute("disabled") == "true"
+
+        # 3. Reddit forum_list disables Hot dropdown and most_commented menu item
+        page.set_content(
+            """
+            <!doctype html><html><body>
+            <button class="dropdown__toggle tab" type="button">Hot</button>
+            <a class="menu-item" href="/f/books/most_commented">Most commented</a>
+            <main>
+              <article class="submission">
+                <a class="submission__link" href="/f/books/1/a">Post A</a>
+                <span class="submission__submitter">alice</span>
+                <span class="vote__net-score" data-vote-score-value="5">5</span>
+                <time class="submission__timestamp" datetime="2023-01-01T00:00:00Z">2023-01-01</time>
+                <div class="submission__nav"><a href="/f/books/1/a"><strong>2</strong> comments</a></div>
+              </article>
+            </main>
+            </body></html>
+            """
+        )
+        r_rd = registry.match("http://localhost:9999/f/books")
+        assert r_rd is not None and r_rd.name == "forum_list"
+        extract_and_transform_page(page, r_rd, PrivateStateStore(), cfg, shuffle_seed=1)
+        assert page.locator("button.dropdown__toggle.tab").get_attribute("disabled") == "true"
+        assert page.locator("a.menu-item[href*='/most_commented']").get_attribute("disabled") == "true"
 
         browser.close()

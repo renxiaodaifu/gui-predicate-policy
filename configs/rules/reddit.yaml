@@ -45,6 +45,8 @@ rules:
       - "a.menu-item[href*='/hot']"
       - "a.menu-item[href*='/active']"
       - "a.menu-item[href*='/controversial']"
+      - "button.dropdown__toggle.tab"
+      - "a.menu-item[href*='/most_commented']"
     enable_known_value_rescan: true
 
   - name: submission_detail

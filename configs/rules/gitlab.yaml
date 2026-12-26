@@ -2,8 +2,16 @@
 # All selectors verified against live container DOM on cocoa (:8023).
 site: gitlab
 rules:
+  - name: my_projects_home
+    url_pattern: ":(?:8023|18023|28023)/?(\\?.*)?$"
+    page_kind: detail
+    resource_id: gitlab_repo
+    mask_selectors:
+      - "a.stars"
+    enable_known_value_rescan: true
+
   - name: explore_projects
-    url_pattern: "(?:(?::(?:8023|18023|28023)/)|/dashboard/projects/?|/explore(?:/projects(?:/starred|/trending)?)?/?)(\\?.*)?$"
+    url_pattern: "(?:/dashboard/projects/?|/explore(?:/projects(?:/starred|/trending)?)?/?)(\\?.*)?$"
     page_kind: table
     resource_id: gitlab_repo
     table_selector: "ul.projects-list"
@@ -27,6 +35,9 @@ rules:
       - "#sort-projects-dropdown"
       - ".js-project-filter-dropdown-wrap button"
       - ".js-project-filter-dropdown-wrap .dropdown-menu a"
+      - "a[href*='/explore/projects/starred']"
+      - "a[href*='/explore/projects/trending']"
+      - "a[href*='sort=stars_desc']"
     enable_known_value_rescan: true
 
   - name: dashboard_issues_list
@@ -42,7 +53,15 @@ rules:
       title: ".issue-title-text a"
     private_fields:
       created_at:
-        selector: "time.js-timeago"
+        selector: ".issuable-authored time.js-timeago"
+        value_type: iso_datetime
+        strip_attributes:
+          - datetime
+          - title
+          - data-original-title
+          - aria-label
+      updated_at:
+        selector: ".issuable-timestamp time.js-timeago"
         value_type: iso_datetime
         strip_attributes:
           - datetime
@@ -54,6 +73,10 @@ rules:
     disable_sort_controls:
       - ".sort-dropdown-container button"
       - ".issues-sort-dropdown button"
+      - ".js-redirect-listbox button"
+      - ".js-redirect-listbox .dropdown-menu a"
+      - ".js-redirect-listbox button.dropdown-item"
+      - "a.reverse-sort-btn"
     enable_known_value_rescan: true
 
   - name: project_issues_list
@@ -81,6 +104,8 @@ rules:
     disable_sort_controls:
       - ".sort-dropdown-container button"
       - ".issues-sort-dropdown button"
+      - ".sort-dropdown-container .dropdown-item"
+      - "a.reverse-sort-btn"
     enable_known_value_rescan: true
 
   - name: issue_detail

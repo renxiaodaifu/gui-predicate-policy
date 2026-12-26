@@ -32,9 +32,9 @@ def test_audit_rule_files_counts() -> None:
     assert shop["detail_templates"] == 3
 
     gl = by_site["gitlab"]
-    assert gl["total_templates"] == 5
+    assert gl["total_templates"] == 6
     assert gl["table_templates"] == 3
-    assert gl["detail_templates"] == 2
+    assert gl["detail_templates"] == 3
 
     rd = by_site["reddit"]
     assert rd["total_templates"] == 2
@@ -42,9 +42,9 @@ def test_audit_rule_files_counts() -> None:
     assert rd["detail_templates"] == 1
 
     real = report["real_sites_total"]
-    assert real["total_templates"] == 18
+    assert real["total_templates"] == 19
     assert real["table_templates"] == 9
-    assert real["detail_templates"] == 9
+    assert real["detail_templates"] == 10
 
     for entry in (sa, shop, gl, rd, by_site["l1_local"], real):
         bd = entry["selectors_breakdown"]
@@ -82,8 +82,8 @@ def test_format_markdown_four_sites_and_missed_reason() -> None:
     for site in ("`shopping_admin`", "`shopping`", "`gitlab`", "`reddit`", "`l1_local`"):
         assert site in md
     assert "真实站点合计 (4 站点)" in md
-    assert "**18 (9/9)**" in md
-    assert "**155**" in md
+    assert "**19 (9/10)**" in md
+    assert "**168**" in md
 
     assert _classify_missed_reason("55", "text") == "short_int_guard"
     assert _classify_missed_reason("3 years ago", "text") == "relative_time_guard"
