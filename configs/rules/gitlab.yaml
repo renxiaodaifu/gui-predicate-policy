@@ -3,7 +3,7 @@
 site: gitlab
 rules:
   - name: my_projects_home
-    url_pattern: ":(?:8023|18023|28023)/?(\\?.*)?$"
+    url_pattern: ":(?:8023|18023|28023|38023)/?(\\?.*)?$"
     page_kind: detail
     resource_id: gitlab_repo
     mask_selectors:
@@ -119,7 +119,7 @@ rules:
     enable_known_value_rescan: true
 
   - name: project_detail
-    url_pattern: ":(?:8023|18023|28023)/(?!explore/|dashboard/|users/|groups/|admin/|help/|search)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?(\\?.*)?$"
+    url_pattern: ":(?:8023|18023|28023|38023)/(?!explore/|dashboard/|users/|groups/|admin/|help/|search)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?(\\?.*)?$"
     page_kind: detail
     resource_id: gitlab_repo
     mask_selectors:

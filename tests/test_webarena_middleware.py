@@ -285,6 +285,8 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert gl_explore is not None and gl_explore.name == "explore_projects"
     gl_home2 = registry.match("http://localhost:18023/")
     assert gl_home2 is not None and gl_home2.name == "my_projects_home" and gl_home2.page_kind == "detail"
+    gl_home4 = registry.match("http://localhost:38023/")
+    assert gl_home4 is not None and gl_home4.name == "my_projects_home" and gl_home4.page_kind == "detail"
     shop_home = registry.match("http://localhost:7770/")
     assert shop_home is not None and shop_home.name == "home_page" and shop_home.page_kind == "detail"
     shop_acct = registry.match("http://localhost:7770/customer/account/")
@@ -292,6 +294,8 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert "order_date" in shop_acct.private_fields
     gl_det = registry.match("http://localhost:18023/root/project-x")
     assert gl_det is not None and gl_det.name == "project_detail"
+    gl_det4 = registry.match("http://localhost:38023/root/project-x")
+    assert gl_det4 is not None and gl_det4.name == "project_detail"
     rd_rule = registry.match("http://localhost:9999/f/books/top")
     assert rd_rule is not None and rd_rule.name == "forum_list"
     rd_det = registry.match("http://localhost:9999/f/books/81371/some-post")
@@ -305,6 +309,7 @@ def test_webarena_eval_helpers_and_l3_builder() -> None:
     assert has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/prod-1.html"}]})
     assert has_detail_navigation({"steps": [{"url": "http://localhost:9999/f/books/top"}, {"url": "http://localhost:9999/f/books/81371/title"}]})
     assert has_detail_navigation({"steps": [{"url": "http://localhost:18023/explore/projects"}, {"url": "http://localhost:18023/root/project-x"}]})
+    assert has_detail_navigation({"steps": [{"url": "http://localhost:38023/explore/projects"}, {"url": "http://localhost:38023/root/project-x"}]})
     assert not has_detail_navigation({"steps": [{"url": "http://localhost:7770/cat.html"}, {"url": "http://localhost:7770/cat.html"}]})
 
     fake_raw = [

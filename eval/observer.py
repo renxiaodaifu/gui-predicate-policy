@@ -166,7 +166,7 @@ def _first_detail_nav_index(steps: list[dict[str, Any]]) -> int | None:
             if norm_url != start_url.split("?", 1)[0] and norm_url.endswith(".html"):
                 return idx
             # GitLab project detail page after leaving `/explore/projects`.
-            if "/explore/projects" in start_url and re.search(r":(?:8023|18023|28023)/(?!explore/|dashboard/|users/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$", norm_url):
+            if "/explore/projects" in start_url and re.search(r":(?:8023|18023|28023|38023)/(?!explore/|dashboard/|users/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$", norm_url):
                 return idx
     return None
 
