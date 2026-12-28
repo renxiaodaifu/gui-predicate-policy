@@ -29,7 +29,7 @@ sampling:
   temperature: 0
   reasoning_effort: none # default for observers that do not override it
   max_format_retries: 1
-  max_tokens: null
+  max_tokens: 4096
   timeout_s: 240
 
 local_llm:
