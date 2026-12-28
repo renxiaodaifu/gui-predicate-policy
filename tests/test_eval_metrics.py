@@ -470,3 +470,38 @@ def test_score_single_prediction_handles_zero_ground_truth() -> None:
         "mdre_f": None,
         "v_f": None,
     }
+
+
+def test_paired_significance_includes_private_sanitized(tmp_path: Path) -> None:
+    """Verify `compute_task_metrics` computes Stage 15 paired significance keys for `private_sanitized`."""
+    outcomes = {
+        "private": (True, False),
+        "private_sanitized": (False, False),
+        "private_combined_tool_budget": (True, True),
+    }
+    for cond, flags in outcomes.items():
+        for idx, passed in enumerate(flags):
+            tid = f"t_{idx}"
+            d = tmp_path / "results" / cond / tid
+            d.mkdir(parents=True)
+            (d / "cloud_trace.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
+            (d / "result.json").write_text(
+                json.dumps({
+                    "task_id": tid,
+                    "domain": "invoice",
+                    "predicate_type": "top_k",
+                    "condition": cond,
+                    "passed": passed,
+                    "steps": 1,
+                    "tool_calls": 0,
+                    "budget_spent": 0,
+                    "failed_due_to_budget": False,
+                    "denial_counts": {},
+                }),
+                encoding="utf-8",
+            )
+
+    metrics = compute_task_metrics([tmp_path / "results"])
+    paired = metrics["paired_significance"]
+    assert "private_vs_private_sanitized" in paired
+    assert "private_sanitized_vs_private_combined_tool_budget" in paired

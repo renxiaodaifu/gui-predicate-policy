@@ -18,6 +18,8 @@ KEY_CONDITION_PAIRS: tuple[tuple[str, str], ...] = (
     ("private_basic_tool_budget", "private_combined_tool_budget"),
     ("private", "private_with_sort"),
     ("private_combined_tool", "private_combined_tool_budget"),
+    ("private", "private_sanitized"),
+    ("private_sanitized", "private_combined_tool_budget"),
 )
 
 

@@ -41,6 +41,19 @@ conditions:
     enable_local_llm: false
     optional: true
 
+  private_sanitized:
+    mask_values: true
+    preserve_order: false
+    preserve_color: false
+    preserve_bar_height: false
+    preserve_length: false
+    disable_sort_controls: true
+    enable_basic_tool: false
+    enable_combined_tool: false
+    enable_budget: false
+    enable_local_llm: false
+    optional: true
+
   # Single-factor rendering ablations on top of masked & neutralized baseline:
   # each preset retains ONLY one rendering feature to isolate its leakage contribution.
   private_ablate_order:

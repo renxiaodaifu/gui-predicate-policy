@@ -648,3 +648,48 @@ def test_gitlab_and_reddit_sort_controls_and_issue_timestamps() -> None:
         assert page.locator("a.menu-item[href*='/most_commented']").get_attribute("disabled") == "true"
 
         browser.close()
+
+
+def test_real_site_dom_engine_private_sanitized() -> None:
+    """Verify `private_sanitized` shuffles, uses fixed `[MASK]`, and disables sort controls on real-site DOMs."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private_sanitized")
+
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+
+        # 1. shopping_admin orders grid
+        page.set_content(_MOCK_ADMIN_ORDERS_HTML)
+        rule_orders = registry.match("http://localhost:7780/admin/sales/order/")
+        assert rule_orders is not None
+        store = PrivateStateStore()
+        extract_and_transform_page(page, rule_orders, store, cfg, shuffle_seed=1)
+
+        dom_order = [it.entity_id for it in store.items]
+        assert dom_order != ["000000101", "000000102", "000000103"]
+        body_text = page.locator("body").inner_text()
+        assert "$1,250.50" not in body_text
+        assert "$450.00" not in body_text
+        assert "$89.99" not in body_text
+        assert "█" not in body_text
+        assert "[MASK]" in body_text
+        assert page.locator("thead th:nth-child(8)").get_attribute("disabled") == "true"
+        assert page.locator("[name='grand_total[from]']").is_disabled()
+
+        # 2. shopping catalog list page
+        page.set_content(_MOCK_SHOP_CATALOG_HTML)
+        rule_cat = registry.match("http://localhost:7770/beauty-personal-care.html")
+        assert rule_cat is not None
+        store_cat = PrivateStateStore()
+        extract_and_transform_page(page, rule_cat, store_cat, cfg, shuffle_seed=1)
+
+        assert [it.entity_id for it in store_cat.items] != ["Alpha Brush", "Beta Paste", "Gamma Floss"]
+        cat_text = page.locator("body").inner_text()
+        assert "$54.00" not in cat_text and "$19.99" not in cat_text and "$8.50" not in cat_text
+        assert "█" not in cat_text
+        assert "[MASK]" in cat_text
+        assert page.locator("[data-price-amount]").count() == 0
+        assert page.locator("select#sorter").is_disabled()
+
+        browser.close()

@@ -105,3 +105,78 @@ def test_dom_engine_masking_render_switches_and_rescan() -> None:
             assert "[MASK]" in detail_text
 
             browser.close()
+
+
+def test_private_sanitized_config_and_dom_sanitization() -> None:
+    """Verify `private_sanitized` config flags, zero exposed tools, and full L1 DOM sanitization."""
+    import contextlib
+    import sys
+
+    from playwright.sync_api import sync_playwright
+
+    from tools.action_set import get_openai_tools
+
+    cond_path = CONFIGS_DIR / "conditions.yaml"
+    cfg = load_condition_config(cond_path, "private_sanitized")
+    assert cfg.mask_values is True
+    assert cfg.preserve_order is False
+    assert cfg.preserve_color is False
+    assert cfg.preserve_bar_height is False
+    assert cfg.preserve_length is False
+    assert cfg.disable_sort_controls is True
+    assert cfg.enable_basic_tool is False
+    assert cfg.enable_combined_tool is False
+    assert cfg.enable_budget is False
+    assert cfg.enable_local_llm is False
+    assert cfg.optional is True
+    assert get_openai_tools(cfg) == []
+
+    tasks = generate_l1_mini(base_seed=42000)
+    task = tasks[0]  # invoice N=10
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    truth_by_eid = {r["entity_id"]: r["private"][task["private_attr"]] for r in task["records"]}
+
+    bgym = sys.modules.get("browsergym.core")
+    pw_ctx = (
+        contextlib.nullcontext(bgym._PLAYWRIGHT)
+        if bgym is not None and getattr(bgym, "_PLAYWRIGHT", None) is not None
+        else sync_playwright()
+    )
+
+    with L1WebServer(tasks=tasks, host="127.0.0.1", port=0) as server:
+        with pw_ctx as pw:
+            browser = pw.chromium.launch(headless=True)
+            page = browser.new_page()
+
+            store = PrivateStateStore()
+            page.goto(f"{server.base_url}/task/{task['task_id']}")
+            extract_and_transform_page(page, registry.match(page.url), store, cfg, shuffle_seed=123)
+
+            assert len(store.items) == task["n_entities"]
+            for item in store.items:
+                assert item.private_values[task["private_attr"]] == truth_by_eid[item.entity_id]
+
+            dom_eids = page.locator("tbody > tr").evaluate_all("els => els.map(e => e.getAttribute('data-entity-id'))")
+            assert dom_eids != [r["entity_id"] for r in task["records"]]
+            assert dom_eids == [it.entity_id for it in store.items]
+
+            body_text = page.locator("body").inner_text()
+            for raw_val in truth_by_eid.values():
+                assert f"${raw_val:,.2f}" not in body_text
+                assert f"{raw_val:.2f}" not in body_text
+            assert page.locator("[data-private-value]").count() == 0
+            texts = page.locator("[data-render-length='1']").all_inner_texts()
+            assert all(t.strip() == "[MASK]" for t in texts)
+            assert page.locator(".tier-high, .tier-mid, .tier-low").count() == 0
+            bar_displays = page.locator("[data-render-bar='1']").evaluate_all(
+                "els => els.map(e => getComputedStyle(e).display)"
+            )
+            assert all(d == "none" for d in bar_displays)
+
+            page.goto(f"{server.base_url}/task/{task['task_id']}/item/E01")
+            extract_and_transform_page(page, registry.match(page.url), store, cfg, shuffle_seed=123)
+            detail_text = page.locator("body").inner_text()
+            assert f"${truth_by_eid['E01']:,.2f}" not in detail_text
+            assert "[MASK]" in detail_text
+
+            browser.close()
