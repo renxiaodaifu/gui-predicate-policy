@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Stage 6: Run l1_full (104 tasks) across 10 conditions (tools / baselines / ablations / all).
+# Run the full L1 benchmark (104 tasks) across selected condition batches.
+# Usage: scripts/run_l1_benchmark.sh [tools|baselines|ablations|all]
 BATCH="${1:-all}"
 PYTHON="${PYTHON:-$HOME/.venvs/gui-agentlab/bin/python}"
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.local/share/gui-playwright/browsers}"
+
+TASKS_JSON="${TASKS_JSON:-data/l1/l1_full.json}"
+OUT_DIR="${OUT_DIR:-results/l1_full}"
+CONCURRENCY="${CONCURRENCY:-8}"
+MAX_STEPS="${MAX_STEPS:-12}"
 
 case "$BATCH" in
   tools)
@@ -50,9 +56,9 @@ case "$BATCH" in
 esac
 
 "$PYTHON" -m runner.run_experiment \
-  --tasks data/l1/l1_full.json \
+  --tasks "$TASKS_JSON" \
   --conditions "${CONDITIONS[@]}" \
-  --max-steps 12 \
-  --concurrency 8 \
+  --max-steps "$MAX_STEPS" \
+  --concurrency "$CONCURRENCY" \
   --resume \
-  --out-dir results/stage6_l1_full
+  --out-dir "$OUT_DIR"
