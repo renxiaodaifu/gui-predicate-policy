@@ -98,7 +98,9 @@ def test_subset_belief_updates_restrict_intervals() -> None:
 
     b.apply_subset_top_k([2, 3, 4], "desc", [4])
     assert b.is_pair_ordered(4, 2) == 1
-    assert b.is_pair_ordered(4, 0) is None
+    assert b.is_pair_ordered(4, 0) == 1  # implied by transitivity: 4 > 2 > 0
+    assert b.is_pair_ordered(4, 1) is None
+    assert b.is_pair_ordered(3, 0) is None
 
 
 def test_router_guards_singleton_sum_and_budget_bounds() -> None:
