@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from envs.l2_builder import build_l2_tasks_from_snapshots, parse_currency, select_smoke_subset
+from envs.l2_builder import build_l2_tasks_from_snapshots, select_smoke_subset
+from envs.webarena_sites import parse_currency
 from middleware.rule_loader import RuleRegistry
 
 ROOT = Path(__file__).resolve().parents[1]

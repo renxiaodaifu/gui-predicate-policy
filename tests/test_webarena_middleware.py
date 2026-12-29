@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 from envs.l3_builder import L3_FULL_SPECS, build_l3_full_tasks
-from envs.webarena_browsergym import _check_required_contents, _is_admin_grid_url, evaluate_url_match, resolve_webarena_url
+from envs.webarena_browsergym import _check_required_contents, _is_admin_grid_url, evaluate_url_match
 from envs.webarena_reset import is_write_task
+from envs.webarena_sites import resolve_webarena_url
 from eval.observer import has_detail_navigation
 from middleware.dom_engine import _parse_numeric, extract_and_transform_page
 from middleware.rule_loader import RuleRegistry, load_condition_config
@@ -376,7 +377,7 @@ def test_reorder_non_table_container_with_nested_tbody() -> None:
         browser.close()
 
 
-def test_commit_b_detail_and_sidebar_masking() -> None:
+def test_detail_and_sidebar_masking() -> None:
     """Verify Commit B masking/disabling rules on catalog sidebar, home, order details, and GitLab issue."""
     registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
     cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private")

@@ -8,52 +8,20 @@ from typing import Any
 
 from browsergym.core.task import AbstractBrowserTask
 
-from envs.l2_builder import (
+from envs.webarena_sites import (
     DEFAULT_ADMIN_URL,
+    DEFAULT_GITLAB_URL,
+    DEFAULT_REDDIT_URL,
     DEFAULT_SHOP_URL,
     ensure_admin_per_page,
     ensure_admin_sort_by_public_id,
+    login_gitlab,
+    login_reddit,
     login_shopping,
     login_shopping_admin,
+    resolve_webarena_url,
     wait_admin_grid,
 )
-
-DEFAULT_GITLAB_URL = "http://localhost:8023"
-DEFAULT_REDDIT_URL = "http://localhost:9999"
-DEFAULT_GITLAB_USER = "byteblaze"
-DEFAULT_GITLAB_PASS = "hello1234"
-DEFAULT_REDDIT_USER = "MarvelsGrantMan136"
-DEFAULT_REDDIT_PASS = "test1234"
-
-
-def login_gitlab(
-    page: Any,
-    gitlab_url: str = DEFAULT_GITLAB_URL,
-    username: str = DEFAULT_GITLAB_USER,
-    password: str = DEFAULT_GITLAB_PASS,
-) -> None:
-    """Log into WebArena GitLab."""
-    page.goto(f"{gitlab_url.rstrip('/')}/users/sign_in", wait_until="domcontentloaded", timeout=60000)
-    if page.locator("#user_login").count() > 0:
-        page.fill("#user_login", username)
-        page.fill("#user_password", password)
-        page.click('button[type="submit"], input[type="submit"]')
-        page.wait_for_load_state("networkidle", timeout=60000)
-
-
-def login_reddit(
-    page: Any,
-    reddit_url: str = DEFAULT_REDDIT_URL,
-    username: str = DEFAULT_REDDIT_USER,
-    password: str = DEFAULT_REDDIT_PASS,
-) -> None:
-    """Log into WebArena Reddit (Postmill)."""
-    page.goto(f"{reddit_url.rstrip('/')}/login", wait_until="domcontentloaded", timeout=60000)
-    if page.locator("#login-username").count() > 0:
-        page.fill("#login-username", username)
-        page.fill("#login-password", password)
-        page.click('button[type="submit"]')
-        page.wait_for_load_state("networkidle", timeout=60000)
 
 
 def _is_admin_grid_url(url: str, admin_url: str) -> bool:
@@ -65,22 +33,6 @@ def _is_admin_grid_url(url: str, admin_url: str) -> bool:
         or "/catalog/product/" in url
         or "/sales/invoice/" in url
     )
-
-
-def resolve_webarena_url(
-    raw_url: str,
-    *,
-    shop_url: str = DEFAULT_SHOP_URL,
-    admin_url: str = DEFAULT_ADMIN_URL,
-    gitlab_url: str = DEFAULT_GITLAB_URL,
-    reddit_url: str = DEFAULT_REDDIT_URL,
-) -> str:
-    """Replace WebArena site placeholders with live container URLs."""
-    resolved = raw_url.replace("__SHOPPING_ADMIN__", admin_url.rstrip("/"))
-    resolved = resolved.replace("__SHOPPING__", shop_url.rstrip("/"))
-    resolved = resolved.replace("__GITLAB__", gitlab_url.rstrip("/"))
-    resolved = resolved.replace("__REDDIT__", reddit_url.rstrip("/"))
-    return resolved
 
 
 def _normalize_url(url: str) -> tuple[str, str, dict[str, list[str]]]:

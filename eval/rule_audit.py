@@ -16,21 +16,19 @@ from playwright.sync_api import sync_playwright
 
 from envs.l1_generator import generate_l1_full
 from envs.l1_server import L1WebServer
-from envs.l2_builder import (
+from envs.webarena_sites import (
     DEFAULT_ADMIN_URL,
+    DEFAULT_GITLAB_URL,
+    DEFAULT_REDDIT_URL,
     DEFAULT_SHOP_URL,
     ensure_admin_per_page,
     ensure_admin_sort_by_public_id,
-    login_shopping,
-    login_shopping_admin,
-    wait_admin_grid,
-)
-from envs.webarena_browsergym import (
-    DEFAULT_GITLAB_URL,
-    DEFAULT_REDDIT_URL,
     login_gitlab,
     login_reddit,
+    login_shopping,
+    login_shopping_admin,
     resolve_webarena_url,
+    wait_admin_grid,
 )
 from middleware.dom_engine import extract_and_transform_page
 from middleware.rule_loader import RuleRegistry, SiteRule, load_condition_config

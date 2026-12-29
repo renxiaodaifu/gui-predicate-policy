@@ -28,9 +28,9 @@ from PIL import Image
 
 from envs.l1_browsergym import L1BrowserTask
 from envs.l1_server import L1WebServer, load_tasks_from_paths
-from envs.l2_builder import DEFAULT_ADMIN_URL, DEFAULT_SHOP_URL
-from envs.webarena_browsergym import DEFAULT_GITLAB_URL, DEFAULT_REDDIT_URL, WebArenaPrivacyTask
+from envs.webarena_browsergym import WebArenaPrivacyTask
 from envs.webarena_reset import DEFAULT_CONTAINERS, WebArenaStateManager, is_write_task
+from envs.webarena_sites import DEFAULT_ADMIN_URL, DEFAULT_GITLAB_URL, DEFAULT_REDDIT_URL, DEFAULT_SHOP_URL
 from middleware.rule_loader import ExperimentConfig, RuleRegistry, load_condition_config
 from middleware.wrapper import PrivacyMiddlewareWrapper
 from tools.action_set import encode_tool_action, get_openai_tools
