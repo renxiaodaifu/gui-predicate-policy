@@ -69,5 +69,6 @@ def test_audit_traces_single_and_multirepeat(tmp_path: Path) -> None:
     summary2 = audit_result_dirs([r2])
     assert summary2["total_traces"] == 2
     assert summary2["missing_files"] == ["rep_0/private/l3_a/result.json"]
-    assert summary2["literal_leak_count"] == 2  # "$4,500.00" and "4,500.00" match (and "4500" not present)
+    assert summary2["literal_leak_count"] == 3
+    assert {lk["pattern"] for lk in summary2["literal_leaks"]} == {"$4,500.00", "4,500.00", "4,500"}
     assert all(lk["attr"] == "price" for lk in summary2["literal_leaks"])
