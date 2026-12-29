@@ -1,5 +1,5 @@
 # Site-level DOM annotation rules for WebArena shopping_admin (Magento 2 Admin).
-# All selectors below have been verified against live container DOM on cocoa (:7780).
+# All selectors verified against live WebArena container DOM (:7780).
 site: shopping_admin
 rules:
   - name: orders_grid

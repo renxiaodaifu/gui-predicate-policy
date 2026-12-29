@@ -1,4 +1,4 @@
-# A2 WebArena slot pool on cocoa (13 containers):
+# Multi-container WebArena slot pool example (13 containers):
 # 3x shopping_admin, 2x shopping, 4x gitlab, 4x reddit.
 sites:
   shopping_admin:

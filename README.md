@@ -4,13 +4,13 @@ Deterministic local predicate interface, atomic delegated actions, and data-inde
 
 ## Directory Overview
 
-- `configs/` — Experiment conditions, budget weights, observer configuration, and site-level DOM annotation rules.
-- `envs/` — L1 controllable benchmark generator (`l1_generator.py`), HTML templates (`l1_templates/`), local web server (`l1_server.py`), and L2 WebArena task builder (`l2_builder.py`).
-- `middleware/` — Real-time Playwright DOM privacy middleware (`gym.Wrapper`), rule loader, and trusted `PrivateStateStore`.
-- `tools/` — Deterministic predicate engine (`predicates.py`), BrowserGym action sets (`action_set.py`), and pre-evaluation budget ledger (`budget.py`).
-- `runner/` — Experiment runner integrating AgentLab and BrowserGym.
-- `eval/` — Task metrics, offline VLM observer evaluation, and forbidden-set leakage metrics.
-- `scripts/` — Tracked experiment and preflight scripts.
+- `configs/` — Experiment conditions (`conditions.yaml`), budget weights (`budget.yaml`), observer/agent/local-LLM settings (`observer.yaml`), multi-container WebArena slot example (`webarena_slots.yaml`), and site-level DOM annotation rules (`rules/`).
+- `envs/` — L1 controllable benchmark (`l1_generator.py`, `l1_templates/`, `l1_server.py`, `l1_browsergym.py`), shared WebArena site helpers (`webarena_sites.py`), live DOM probe/snapshot extraction (`l2_probe.py`), offline L2 task builder (`l2_builder.py`), unified L3 task builder (`l3_builder.py`), BrowserGym adapter (`webarena_browsergym.py`), and database snapshot/reset manager (`webarena_reset.py`).
+- `middleware/` — Real-time Playwright DOM privacy middleware (`wrapper.py`, `dom_engine.py`), rule loader (`rule_loader.py`), and trusted `PrivateStateStore` (`state_store.py`).
+- `tools/` — Deterministic predicate engine (`predicates.py`), BrowserGym two-tier action sets (`action_set.py`), pre-evaluation budget ledger (`budget.py`), and optional local-LLM baseline (`local_llm_querier.py`).
+- `runner/` — Single-episode cloud agent interaction loop (`agent_loop.py`) and multi-process batch runner with WebArena slot scheduling (`run_experiment.py`).
+- `eval/` — Three-layer offline evaluation (`task_metrics.py`, `observer.py`, `leakage_metrics.py`, `stats.py`), simulation foundation (`probing_core.py`), active probing & large-N scaling (`active_probing.py`), empirical weight derivation (`weight_calibration.py`), benign-trajectory budget replay (`budget_replay.py`), local-LLM red-team probing (`local_llm_probing.py`), static rule-scale audit (`rule_audit.py`), and live Playwright rescanning perturbation (`rescan_perturbation.py`).
+- `scripts/` — Functional experiment/eval shell entrypoints (`run_l1_smoke.sh`, `run_l1_benchmark.sh`, `run_concurrency_bench.sh`, `run_eval_pipeline.sh`), unified trace auditor (`audit_traces.py`), and API connectivity preflight (`preflight_api.py`).
 - `tests/` — Unit and Playwright integration tests.
 
 Generated datasets (`data/`), experiment outputs (`results/`), local summaries (`summaries/`), and analysis/plotting scripts (`scripts/analysis/`, `figures/`) are excluded from version control.
@@ -30,50 +30,81 @@ cp .env.example .env
 python3 -m envs.l1_generator --out-dir data/l1
 ```
 
-This generates:
-- `data/l1/l1_mini.json` (16 tasks covering all 4 domains, 5 predicate families, A/B action classes, `N ∈ {10, 30}`, and all 3 batches)
+Exports:
+- `data/l1/l1_mini.json` (16 tasks across all 4 domains, 5 predicate families, A/B action classes, `N ∈ {10, 30}`, and all 3 batches)
 - `data/l1/l1_full.json` (104 tasks: 60 `batch1_decorrelated`, 36 `batch2_natural`, 8 `sanity_public`)
+- `data/l1/l1_oob.json` (out-of-language expressiveness boundary tasks, when exported with `--include-oob`)
 
-### 3. Probe & Build L2 WebArena Datasets
+### 3. Probe & Build L2 / L3 WebArena Datasets
 
-With `shopping_admin` (`:7780`) and `shopping` (`:7770`) containers running:
+With WebArena containers running (`shopping_admin` `:7780`, `shopping` `:7770`, `gitlab` `:8023`, `reddit` `:9999`):
 
 ```bash
 python3 -m envs.l2_builder probe --output data/l2/dom_probe_report.json
 python3 -m envs.l2_builder build --output-dir data/l2
+python3 -m envs.l3_builder --output data/l3/l3_full.json
 ```
 
-This verifies live DOM selectors, cross-checks `shopping_admin` records against the Magento Admin REST API, and exports:
-- `data/l2/l2_full.json` (44 tasks: 40 main across `sa_orders` 14, `sa_products` 10, `shop_my_orders` 8, `shop_catalog` 8 with balanced predicates 8 each + 4 `sanity_public`; `A_inline` 20 / `B_navigate` 20)
-- `data/l2/l2_smoke.json` (8-task smoke subset)
+`envs.l2_builder build` verifies live DOM selectors, cross-checks `shopping_admin` records against the Magento Admin REST API, and exports:
+- `data/l2/l2_full.json` (80 tasks: 72 main + 8 `sanity_public` across `shopping_admin`, `shopping`, `gitlab`, and `reddit`)
+- `data/l2/l2_smoke.json` (12-task smoke subset, 3 per site)
 
-### 4. Run the L1 Local Web Server
+`envs.l3_builder` exports `data/l3/l3_full.json` (64 native WebArena tasks: 38 numeric + 26 timestamp).
 
-```bash
-python3 -m envs.l1_server --tasks data/l1/l1_mini.json --host 127.0.0.1 --port 8100
-```
-
-### 4. Run L1 Baseline & Rendering Ablation Experiments
+### 4. Run Experiments
 
 ```bash
-# Single-process or multi-process parallel execution (--concurrency N, --resume)
+# Quick L1 smoke or tool calibration
+scripts/run_l1_smoke.sh smoke
+scripts/run_l1_smoke.sh tools
+
+# Full L1 benchmark (tools | baselines | ablations | all)
+scripts/run_l1_benchmark.sh all
+
+# Multi-container WebArena run (L2 or L3)
 python3 -m runner.run_experiment \
-  --tasks data/l1/l1_mini.json \
+  --tasks data/l2/l2_full.json \
   --conditions origin private private_basic_tool_budget private_combined_tool_budget \
+  --slot-config configs/webarena_slots.yaml \
   --concurrency 8 \
   --resume \
-  --out-dir results/l1_mini_run
+  --out-dir results/l2_full
 ```
 
-### 5. Run Offline Evaluation (`eval/`)
+### 5. Audit Traces & Run Offline Evaluation
 
 ```bash
-python3 -m eval.task_metrics --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --out results/stage5_l1_mini_eval/task_metrics.json
-python3 -m eval.observer --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --out-dir results/stage5_l1_mini_eval/observer_preds --concurrency 8 --resume
-python3 -m eval.leakage_metrics --result-dirs results/l1_mini_baselines_ablations results/stage4_l1_mini_calibration --observer-dir results/stage5_l1_mini_eval/observer_preds --tasks data/l1/l1_mini.json --out-dir results/stage5_l1_mini_eval
+# Completeness and verbatim numeric-literal leak check (L1 / L2 / L3, single or multi-repeat)
+python3 -m scripts.audit_traces --result-dirs results/l1_full
+
+# Three-layer evaluation pipeline (task metrics -> observer inference -> leakage metrics)
+TASKS_JSON=data/l1/l1_full.json RESULT_DIRS=results/l1_full OUT_DIR=results/l1_full_eval \
+  scripts/run_eval_pipeline.sh
 ```
 
-### 6. Run Tests
+### 6. Security Stress Tests, Calibration & Rule Auditing
+
+```bash
+# Deterministic active probing & large-N scaling (zero API calls)
+python3 -m eval.active_probing --mode all --l1-path data/l1/l1_full.json --l2-path data/l2/l2_full.json
+
+# Empirical single-call info-gain weight derivation & budget sweep
+python3 -m eval.weight_calibration --l1-tasks data/l1/l1_full.json --l2-tasks data/l2/l2_full.json
+
+# Offline benign-trajectory budget sensitivity replay
+python3 -m eval.budget_replay --l1-results-dir results/l1_full --l2-results-dir results/l2_full
+
+# Local-LLM active red-team probing (requires configured local_llm endpoint)
+python3 -m eval.local_llm_probing --l1-path data/l1/l1_full.json --l2-path data/l2/l2_full.json
+
+# Static YAML rule scale audit (zero Playwright dependency)
+python3 -m eval.rule_audit --rules-dir configs/rules
+
+# Live Playwright known-value rescanning perturbation evaluation
+python3 -m eval.rescan_perturbation --mode l1
+```
+
+### 7. Run Tests
 
 ```bash
 pytest -q

@@ -1,5 +1,5 @@
 # Site-level DOM annotation rules for WebArena Reddit / Postmill (:9999).
-# All selectors verified against live container DOM on cocoa (:9999).
+# All selectors verified against live WebArena container DOM (:9999).
 site: reddit
 rules:
   - name: forum_list

@@ -1,4 +1,4 @@
-"""Unit and L1 BrowserGym integration tests for Stage 11a `private_local_llm`."""
+"""Unit and L1 BrowserGym integration tests for `private_local_llm`."""
 
 from __future__ import annotations
 

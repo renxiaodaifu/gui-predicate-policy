@@ -473,7 +473,7 @@ def test_score_single_prediction_handles_zero_ground_truth() -> None:
 
 
 def test_paired_significance_includes_private_sanitized(tmp_path: Path) -> None:
-    """Verify `compute_task_metrics` computes Stage 15 paired significance keys for `private_sanitized`."""
+    """Verify `compute_task_metrics` computes paired significance keys for `private_sanitized`."""
     outcomes = {
         "private": (True, False),
         "private_sanitized": (False, False),

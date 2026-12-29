@@ -1,4 +1,4 @@
-"""Local LLM querier backend for the `private_local_llm` baseline (Stage 11a)."""
+"""Local LLM querier backend for the `private_local_llm` baseline."""
 
 from __future__ import annotations
 

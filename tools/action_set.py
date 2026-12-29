@@ -484,7 +484,7 @@ def _validate_predicate_params(predicate: str, params: dict[str, Any], page_ctx:
 
 
 def _validate_args(tool_name: str, arguments: Any, page_ctx: PageSchemaContext) -> bool:
-    """Stage 1: strict structural/type/range/BID validation without touching `PrivateStateStore`."""
+    """Step 1: strict structural/type/range/BID validation without touching `PrivateStateStore`."""
     if tool_name not in _ALL_TOOL_NAMES or not isinstance(arguments, dict):
         return False
 
@@ -572,7 +572,7 @@ def _validate_policy(
     config: ExperimentConfig,
     min_sum_group_size: int = 2,
 ) -> bool:
-    """Stage 2: policy tier, private attribute, public-column whitelist, and sum group-size checks."""
+    """Step 2: policy tier, private attribute, public-column whitelist, and sum group-size checks."""
     if tool_name in _LOCAL_LLM_TOOL_NAMES:
         return bool(config.enable_local_llm)
     if tool_name in _BASIC_TOOL_NAMES and not config.enable_basic_tool:
@@ -702,7 +702,7 @@ class ActionRouter:
         if not decision.allowed:
             return {"status": "DENIED", "code": str(decision.code)}
 
-        # Stage 4: Local evaluation and optional atomic UI execution.
+        # Step 4: Local evaluation and optional atomic UI execution.
         raw_result = evaluate_predicate(store, predicate, pred_params)
 
         if tool_name in _BASIC_TOOL_NAMES:

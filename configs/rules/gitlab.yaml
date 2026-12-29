@@ -1,5 +1,5 @@
 # Site-level DOM annotation rules for WebArena GitLab (:8023).
-# All selectors verified against live container DOM on cocoa (:8023).
+# All selectors verified against live WebArena container DOM (:8023).
 site: gitlab
 rules:
   - name: my_projects_home

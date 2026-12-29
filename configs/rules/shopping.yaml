@@ -1,5 +1,5 @@
 # Site-level DOM annotation rules for WebArena shopping storefront (OneStopShop / Magento 2).
-# All selectors below have been verified against live container DOM on cocoa (:7770).
+# All selectors verified against live WebArena container DOM (:7770).
 site: shopping
 rules:
   - name: my_orders_list

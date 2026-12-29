@@ -249,13 +249,13 @@ def test_top_k_pricing_uses_public_row_count() -> None:
 
 
 def test_sum_single_record_public_filter_denied_before_evaluation() -> None:
-    """Verify `sum` rejects <2 public candidates at Stage 2 without charging or touching private state."""
+    """Verify `sum` rejects <2 public candidates at Step 2 without charging or touching private state."""
     policy = BudgetPolicy.from_yaml(CONFIGS_DIR / "budget.yaml")
     ctx = _sample_ctx()
     store = _sample_store()
     forbidden: Any = _ForbiddenStoreAccess()
 
-    # Basic-tool: unique public identifier (1 match) and empty public match (0 matches) denied at Stage 2.
+    # Basic-tool: unique public identifier (1 match) and empty public match (0 matches) denied at Step 2.
     basic_router = ActionRouter(config=_make_config(basic=True, budget=True), policy=policy)
     assert basic_router.execute(
         "query_sum",
@@ -280,7 +280,7 @@ def test_sum_single_record_public_filter_denied_before_evaluation() -> None:
     ) == {"status": "DENIED", "code": "POLICY_DENIED"}
     assert basic_router.ledger.total_spent() == 0
 
-    # Combined-tool: nested `sum` with 1 public candidate is also denied at Stage 2 without charging.
+    # Combined-tool: nested `sum` with 1 public candidate is also denied at Step 2 without charging.
     comb_router = ActionRouter(config=_make_config(combined=True, budget=True), policy=policy)
     assert comb_router.execute(
         "combined_fill_and_submit",
