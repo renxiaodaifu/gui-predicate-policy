@@ -77,7 +77,7 @@ class LocalLLMQuerier:
                 f"Missing local_llm config: set {cfg['base_url_env']} and {cfg['model_env']} in env or observer.yaml"
             )
         timeout_s = float(cfg.get("timeout_s", 60.0))
-        client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+        client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=5)
         return cls(
             client=client,
             model=str(model),

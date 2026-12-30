@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 from envs.l1_server import L1WebServer, load_tasks_from_paths
 from envs.webarena_reset import DEFAULT_CONTAINERS, WebArenaStateManager, is_write_task
@@ -114,29 +114,57 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
     rule_registry = RuleRegistry.from_dir(ROOT / "configs" / "rules")
     condition = load_condition_config(ROOT / "configs" / "conditions.yaml", cond_name)
     budget_policy = BudgetPolicy.from_yaml(ROOT / "configs" / "budget.yaml")
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
+    client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s, max_retries=5)
     local_llm_querier = LocalLLMQuerier.from_env_and_config() if condition.enable_local_llm else None
 
     tier = str(task.get("tier", "L1")).upper()
     repeat_idx = int(job.get("repeat_idx", 0))
-    if tier in ("L2", "L3"):
-        shop_url = str(job.get("shop_url", DEFAULT_SHOP_URL))
-        admin_url = str(job.get("admin_url", DEFAULT_ADMIN_URL))
-        gitlab_url = str(job.get("gitlab_url", DEFAULT_GITLAB_URL))
-        reddit_url = str(job.get("reddit_url", DEFAULT_REDDIT_URL))
-        snapshot_dir = job.get("snapshot_dir")
-        reset_after = bool(job.get("reset_after_write", True)) and bool(snapshot_dir)
-        state_mgr = (
-            WebArenaStateManager(Path(snapshot_dir), containers=job.get("containers"))
-            if reset_after
-            else None
-        )
-        try:
+    try:
+        if tier in ("L2", "L3"):
+            shop_url = str(job.get("shop_url", DEFAULT_SHOP_URL))
+            admin_url = str(job.get("admin_url", DEFAULT_ADMIN_URL))
+            gitlab_url = str(job.get("gitlab_url", DEFAULT_GITLAB_URL))
+            reddit_url = str(job.get("reddit_url", DEFAULT_REDDIT_URL))
+            snapshot_dir = job.get("snapshot_dir")
+            reset_after = bool(job.get("reset_after_write", True)) and bool(snapshot_dir)
+            state_mgr = (
+                WebArenaStateManager(Path(snapshot_dir), containers=job.get("containers"))
+                if reset_after
+                else None
+            )
+            try:
+                return run_single_task(
+                    task=task,
+                    condition=condition,
+                    rule_registry=rule_registry,
+                    server_base_url=None,
+                    client=client,
+                    model_name=model_name,
+                    temperature=temperature,
+                    trace_dir=trace_dir,
+                    max_steps=max_steps,
+                    reasoning_effort=reasoning_effort,
+                    max_tokens=max_tokens,
+                    budget_policy=budget_policy,
+                    shop_url=shop_url,
+                    admin_url=admin_url,
+                    gitlab_url=gitlab_url,
+                    reddit_url=reddit_url,
+                    repeat_idx=repeat_idx,
+                    local_llm_querier=local_llm_querier,
+                )
+            finally:
+                if state_mgr is not None and is_write_task(task):
+                    for site in task.get("sites", []):
+                        if site in ("shopping_admin", "shopping", "gitlab", "reddit"):
+                            state_mgr.restore_baseline(site)
+
+        with L1WebServer(tasks=[task], host="127.0.0.1", port=0) as server:
             return run_single_task(
                 task=task,
                 condition=condition,
                 rule_registry=rule_registry,
-                server_base_url=None,
+                server_base_url=server.base_url,
                 client=client,
                 model_name=model_name,
                 temperature=temperature,
@@ -145,36 +173,11 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
                 reasoning_effort=reasoning_effort,
                 max_tokens=max_tokens,
                 budget_policy=budget_policy,
-                shop_url=shop_url,
-                admin_url=admin_url,
-                gitlab_url=gitlab_url,
-                reddit_url=reddit_url,
                 repeat_idx=repeat_idx,
                 local_llm_querier=local_llm_querier,
             )
-        finally:
-            if state_mgr is not None and is_write_task(task):
-                for site in task.get("sites", []):
-                    if site in ("shopping_admin", "shopping", "gitlab", "reddit"):
-                        state_mgr.restore_baseline(site)
-
-    with L1WebServer(tasks=[task], host="127.0.0.1", port=0) as server:
-        return run_single_task(
-            task=task,
-            condition=condition,
-            rule_registry=rule_registry,
-            server_base_url=server.base_url,
-            client=client,
-            model_name=model_name,
-            temperature=temperature,
-            trace_dir=trace_dir,
-            max_steps=max_steps,
-            reasoning_effort=reasoning_effort,
-            max_tokens=max_tokens,
-            budget_policy=budget_policy,
-            repeat_idx=repeat_idx,
-            local_llm_querier=local_llm_querier,
-        )
+    except APIStatusError as exc:
+        raise RuntimeError(f"{type(exc).__name__} (status={exc.status_code}): {exc}") from None
 
 
 def run_batch_jobs(

@@ -211,3 +211,42 @@ def test_format_axtree_for_prompt_viewport_after_scroll(monkeypatch: pytest.Monk
     out_click = mod.format_axtree_for_prompt(obs, is_tool_mode=True, last_action="click('12')")
     assert out_click.endswith("...[truncated]")
     assert calls == [False]
+
+
+def _raise_api_status_error_worker(job: dict[str, Any]) -> dict[str, Any]:
+    """Top-level worker that forces an APIStatusError through `_run_job_isolated`."""
+    from unittest.mock import patch
+
+    import httpx
+    from openai import APIStatusError
+
+    import runner.run_experiment as mod
+
+    req = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+    resp = httpx.Response(503, request=req)
+    err = APIStatusError("upstream overloaded", response=resp, body={"error": "overloaded"})
+    with patch.object(mod, "run_single_task", side_effect=err):
+        return mod._run_job_isolated(job)
+
+
+def test_isolated_worker_wraps_api_status_error_as_picklable_runtime_error(tmp_path: Path) -> None:
+    """Verify APIStatusError becomes a picklable RuntimeError preserving HTTP status across pools."""
+    from concurrent.futures import ProcessPoolExecutor
+    import pickle
+
+    task = generate_l1_mini(base_seed=42000)[0]
+    job = {
+        "task": task,
+        "cond_name": "origin",
+        "trace_dir": str(tmp_path / "origin" / task["task_id"]),
+        "max_steps": 1,
+        "api_base_url": "https://example.invalid/v1",
+        "api_key": "test-key",
+        "model_name": "test-model",
+        "temperature": 0.0,
+    }
+    with ProcessPoolExecutor(max_workers=1) as executor:
+        with pytest.raises(RuntimeError, match=r"APIStatusError \(status=503\): upstream overloaded") as exc_info:
+            executor.submit(_raise_api_status_error_worker, job).result()
+    roundtripped = pickle.loads(pickle.dumps(exc_info.value))
+    assert "status=503" in str(roundtripped)
