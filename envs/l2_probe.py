@@ -37,6 +37,8 @@ from envs.webarena_sites import (
 CATALOG_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("beauty_personal_care", "/beauty-personal-care.html"),
     ("oral_care", "/beauty-personal-care/oral-care.html"),
+    ("office_products", "/office-products.html"),
+    ("health_household", "/health-household.html"),
 )
 
 _PROBE_ADMIN_GRID_JS = """
@@ -576,6 +578,32 @@ def extract_gitlab_reddit_snapshots(
                     "private": {"votes": votes_int},
                 })
             out[key] = {"subreddit": sub, "start_url": f"__REDDIT__/f/{sub}/top", "records": records}
+
+        for key, sub in (("reddit_relationship_advice", "relationship_advice"), ("reddit_movies", "movies")):
+            page.goto(f"{rd_base}/f/{sub}/top", wait_until="networkidle", timeout=60000)
+            raw_rd_cc = page.evaluate(
+                """() => Array.from(document.querySelectorAll("article.submission")).map((art, idx) => {
+                    const voteId = art.querySelector("form.vote")?.getAttribute("data-vote-id-value") || String(idx + 1);
+                    const navHref = art.querySelector(".submission__nav a")?.getAttribute("href") || "";
+                    const title = art.querySelector("a.submission__link")?.innerText.trim() || "";
+                    const submitter = art.querySelector(".submission__submitter")?.innerText.trim() || "";
+                    const ccRaw = art.querySelector(".submission__nav a strong")?.innerText.trim() || "";
+                    return { idx: idx + 1, vote_id: voteId, nav_href: navHref, title, submitter, cc_raw: ccRaw };
+                })"""
+            )
+            records_cc = []
+            for r in raw_rd_cc:
+                cc_int = int(re.sub(r"[^0-9]", "", r["cc_raw"]) or "0")
+                if not r["title"] or cc_int <= 0 or not r["nav_href"]:
+                    continue
+                records_cc.append({
+                    "entity_id": r["vote_id"],
+                    "dom_id": str(r["vote_id"]),
+                    "detail_url": f"__REDDIT__{r['nav_href']}",
+                    "public": {"title": r["title"], "submitter": r["submitter"]},
+                    "private": {"comment_count": cc_int},
+                })
+            out[key] = {"subreddit": sub, "start_url": f"__REDDIT__/f/{sub}/top", "records": records_cc}
 
         browser.close()
     return out

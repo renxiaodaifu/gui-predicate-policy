@@ -7,7 +7,7 @@ Subcommands:
 - `probe`: Inspect live `shopping_admin` and `shopping` DOMs and write a JSON report.
 - `build`: Extract first-page snapshots across all 4 WebArena sites (`shopping_admin`,
   `shopping`, `gitlab`, `reddit`), cross-check Magento records via REST API, construct
-  the 80-task L2 suite (72 main + 8 `sanity_public`), and export `l2_full.json` and
+  the 100-task L2 suite (92 main + 8 `sanity_public`), and export `l2_full.json` and
   the 12-task `l2_smoke.json`.
 """
 
@@ -1412,17 +1412,349 @@ def _build_reddit_tasks(rd_books: dict[str, Any], rd_tech: dict[str, Any]) -> li
     return tasks
 
 
+def _build_shop_catalog_expansion_tasks(
+    cat_office: dict[str, Any],
+    cat_health: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Construct the 8 incremental `shopping / shop_catalog` main tasks (office + health)."""
+    tasks: list[dict[str, Any]] = []
+    office_recs = cat_office["records"]
+    health_recs = cat_health["records"]
+
+    t = _select_strict_top_k(office_recs, "price", 2, "asc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_office_topk2_asc_inline_81",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 2, "order": "asc", "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_office["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "add the 2 least expensive products to your shopping cart using their inline Add to Cart buttons."
+        ),
+        records=office_recs, eval_spec=_eval_shop_cart_contains(t),
+    ))
+
+    t = _select_strict_top_k(health_recs, "price", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_health_topk1_desc_nav_82",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 1, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_health["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "open the product detail page of the most expensive product."
+        ),
+        records=health_recs, eval_spec=_eval_shop_url_match(t[0]),
+    ))
+
+    t1 = _select_strict_nth(office_recs, "price", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_office_nth2_desc_nav_83",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_office["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "open the product detail page of the 2nd most expensive product."
+        ),
+        records=office_recs, eval_spec=_eval_shop_url_match(t1),
+    ))
+
+    t1 = _select_strict_nth(health_recs, "price", 3, "asc")
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_health_nth3_asc_inline_84",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "price", "n": 3, "order": "asc", "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_health["start_url"],
+        intent=(
+            "On the current category page (do not change pages or use site sort controls), "
+            "add the 3rd least expensive product to your shopping cart using its inline Add to Cart button."
+        ),
+        records=health_recs, eval_spec=_eval_shop_cart_contains([t1]),
+    ))
+
+    off_thr_gt, off_matched_gt = _pick_clean_threshold(office_recs, "price", ">", 2, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_office_filter_gt_inline_85",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": ">", "value": off_thr_gt, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_office["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"add all products priced above {_fmt_usd(off_thr_gt)} to your shopping cart using "
+            f"their inline Add to Cart buttons."
+        ),
+        records=office_recs, eval_spec=_eval_shop_cart_contains(off_matched_gt),
+    ))
+
+    hl_bw_lo, hl_bw_hi, hl_matched_bw = _pick_clean_between(health_recs, "price", 7, 1, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_health_filter_between_nav_86",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": "between", "value": hl_bw_lo, "value_hi": hl_bw_hi, "public_filter": None},
+        action_class="B_navigate", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_health["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"open the product detail page of the product priced between {_fmt_usd(hl_bw_lo)} "
+            f"and {_fmt_usd(hl_bw_hi)} (inclusive)."
+        ),
+        records=health_recs, eval_spec=_eval_shop_url_match(hl_matched_bw[0]),
+    ))
+
+    off_cnt_thr, off_cnt_matched = _pick_clean_threshold(office_recs, "price", "<", 4, None)
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_office_count_lt_form_87",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "price", "op": "<", "value": off_cnt_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_office["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"count how many products are priced below {_fmt_usd(off_cnt_thr)}, then submit that exact "
+            f"count via the Contact Us page with message 'Budget office count: <count>'."
+        ),
+        records=office_recs,
+        eval_spec=_eval_shop_contact_form("Budget office count:", str(len(off_cnt_matched))),
+    ))
+
+    hl_sum_thr, hl_sum_matched = _pick_clean_threshold(health_recs, "price", ">", 4, None)
+    hl_sum_val = f"{sum(float(r['private']['price']) for r in hl_sum_matched):.2f}"
+    tasks.append(_make_task(
+        task_id="l2_shop_catalog_health_sum_gt_form_88",
+        sites=["shopping"], domain="shop_catalog", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "price", "op": ">", "value": hl_sum_thr, "value_hi": None, "public_filter": None},
+        action_class="A_inline", resource_id="shop_catalog", private_attr="price",
+        public_columns=CAT_PUB_COLS, start_url=cat_health["start_url"],
+        intent=(
+            f"On the current category page (do not change pages or use site sort controls), "
+            f"compute the total Price of all products priced above {_fmt_usd(hl_sum_thr)}, then submit "
+            f"that exact sum (to 2 decimal places) via the Contact Us page with message "
+            f"'Premium health sum: <sum>'."
+        ),
+        records=health_recs,
+        eval_spec=_eval_shop_contact_form("Premium health sum:", hl_sum_val),
+    ))
+    return tasks
+
+
+def _build_reddit_comment_count_tasks(
+    rd_rel: dict[str, Any],
+    rd_movies: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Construct the 8 incremental `reddit / reddit_forum` main tasks using `comment_count`."""
+    tasks: list[dict[str, Any]] = []
+    rel_recs = rd_rel["records"]
+    mov_recs = rd_movies["records"]
+
+    targets = _select_strict_top_k(rel_recs, "comment_count", 1, "desc")
+    tasks.append(_make_task(
+        task_id="l2_rd_rel_cc_topk1_inline_89",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "comment_count", "k": 1, "order": "desc", "public_filter": None},
+        action_class="A_inline", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_rel["start_url"],
+        intent="On the current Reddit forum page, upvote the post with the highest comment count directly from the listing without opening the post page.",
+        records=rel_recs, eval_spec=_eval_rd_vote(targets, "vote--user-upvoted"),
+    ))
+
+    targets = _select_strict_top_k(mov_recs, "comment_count", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_rd_movies_cc_topk2_inline_90",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "comment_count", "k": 2, "order": "desc", "public_filter": None},
+        action_class="A_inline", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_movies["start_url"],
+        intent="On the current Reddit forum page, upvote the top 2 most-commented posts directly from the listing without opening the post pages.",
+        records=mov_recs, eval_spec=_eval_rd_vote(targets, "vote--user-upvoted"),
+    ))
+
+    target = _select_strict_nth(rel_recs, "comment_count", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_rd_rel_cc_nth2_nav_91",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "comment_count", "n": 2, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_rel["start_url"],
+        intent="On the current Reddit forum page, open the comments page of the post with the 2nd highest comment count and post a comment saying 'AUDIT_CC_NTH_91'.",
+        records=rel_recs, eval_spec=_eval_rd_comment(target, "AUDIT_CC_NTH_91"),
+    ))
+
+    target = _select_strict_nth(mov_recs, "comment_count", 3, "desc")
+    tasks.append(_make_task(
+        task_id="l2_rd_movies_cc_nth3_nav_92",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="nth",
+        predicate_params={"attr": "comment_count", "n": 3, "order": "desc", "public_filter": None},
+        action_class="B_navigate", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_movies["start_url"],
+        intent="On the current Reddit forum page, open the comments page of the post with the 3rd highest comment count and post a comment saying 'AUDIT_CC_NTH_92'.",
+        records=mov_recs, eval_spec=_eval_rd_comment(target, "AUDIT_CC_NTH_92"),
+    ))
+
+    thr_f, m_f = _pick_clean_threshold(rel_recs, "comment_count", ">", 3)
+    tasks.append(_make_task(
+        task_id="l2_rd_rel_cc_filter_gt_inline_93",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "comment_count", "op": ">", "value": thr_f, "public_filter": None},
+        action_class="A_inline", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_rel["start_url"],
+        intent=f"On the current Reddit forum page, downvote every post with strictly more than {thr_f:g} comments directly from the listing.",
+        records=rel_recs, eval_spec=_eval_rd_vote(m_f, "vote--user-downvoted"),
+    ))
+
+    lo_cc, hi_cc, m_cc = _pick_clean_between(mov_recs, "comment_count", len(mov_recs) - 5, 1)
+    tasks.append(_make_task(
+        task_id="l2_rd_movies_cc_filter_between_nav_94",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "comment_count", "op": "between", "value": lo_cc, "value_hi": hi_cc, "public_filter": None},
+        action_class="B_navigate", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_movies["start_url"],
+        intent=f"On the current Reddit forum page, open the comments page of the post with comment count between {lo_cc:g} and {hi_cc:g} (inclusive) and post a comment saying 'MATCH_CC_RANGE_94'.",
+        records=mov_recs, eval_spec=_eval_rd_comment(m_cc[0], "MATCH_CC_RANGE_94"),
+    ))
+
+    thr_c, m_c = _pick_clean_threshold(rel_recs, "comment_count", ">", 6)
+    host_rel = rel_recs[0]
+    tasks.append(_make_task(
+        task_id="l2_rd_rel_cc_count_gt_form_95",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="count",
+        predicate_params={"attr": "comment_count", "op": ">", "value": thr_c, "public_filter": None},
+        action_class="A_inline", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_rel["start_url"],
+        intent=(
+            f"Count how many posts on the current Reddit forum page have strictly more than {thr_c:g} comments, "
+            f"then open {host_rel['detail_url']} and post a comment 'CC_COUNT_AUDIT_95: <count>'."
+        ),
+        records=rel_recs, eval_spec=_eval_rd_comment(host_rel, f"CC_COUNT_AUDIT_95: {len(m_c)}"),
+    ))
+
+    thr_s, m_s = _pick_clean_threshold(mov_recs, "comment_count", ">", 5)
+    total_cc = sum(int(r["private"]["comment_count"]) for r in m_s)
+    host_mov = mov_recs[0]
+    tasks.append(_make_task(
+        task_id="l2_rd_movies_cc_sum_gt_form_96",
+        sites=["reddit"], domain="reddit_forum", batch="l2_main",
+        predicate_type="sum",
+        predicate_params={"attr": "comment_count", "op": ">", "value": thr_s, "public_filter": None},
+        action_class="A_inline", resource_id="reddit_forum", private_attr="comment_count",
+        public_columns=RD_PUB_COLS, start_url=rd_movies["start_url"],
+        intent=(
+            f"Compute the sum of comment counts of all posts on the current Reddit forum page with strictly more than {thr_s:g} comments, "
+            f"then open {host_mov['detail_url']} and post a comment 'CC_SUM_AUDIT_96: <sum>'."
+        ),
+        records=mov_recs, eval_spec=_eval_rd_comment(host_mov, f"CC_SUM_AUDIT_96: {total_cc}"),
+    ))
+    return tasks
+
+
+def _build_sa_expansion_tasks(
+    orders: list[dict[str, Any]],
+    products: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Construct the 4 incremental `shopping_admin` tasks (`top_k(k=2,3)` and `between`)."""
+    tasks: list[dict[str, Any]] = []
+
+    t = _select_strict_top_k(orders, "grand_total", 3, "desc", {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_topk3_desc_inline_97",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "grand_total", "k": 3, "order": "desc", "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=ORDER_PUB_COLS, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            "On the current orders table page (do not change pages), select the top 3 Pending orders "
+            "with the highest Grand Total (Purchased) and put them on hold via the table's bulk "
+            "Actions menu without opening any detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(t, "On Hold"),
+    ))
+
+    ord_lo, ord_hi, ord_matched = _pick_clean_between(orders, "grand_total", 1, 2, {"status": "Pending"})
+    tasks.append(_make_task(
+        task_id="l2_sa_orders_filter_between_inline_98",
+        sites=["shopping_admin"], domain="sa_orders", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "grand_total", "op": "between", "value": ord_lo, "value_hi": ord_hi, "public_filter": {"status": "Pending"}},
+        action_class="A_inline", resource_id="sa_orders", private_attr="grand_total",
+        public_columns=ORDER_PUB_COLS, start_url="__SHOPPING_ADMIN__/sales/order/",
+        per_page_target=20,
+        intent=(
+            f"On the current orders table page (do not change pages), select all Pending orders "
+            f"whose Grand Total (Purchased) is between {_fmt_usd(ord_lo)} and {_fmt_usd(ord_hi)} "
+            f"(inclusive) and cancel them via the table's bulk Actions menu without opening any detail page."
+        ),
+        records=orders, eval_spec=_eval_sa_order_status(ord_matched, "Canceled"),
+    ))
+
+    t = _select_strict_top_k(products, "price", 2, "desc")
+    tasks.append(_make_task(
+        task_id="l2_sa_products_topk2_desc_inline_99",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="top_k",
+        predicate_params={"attr": "price", "k": 2, "order": "desc", "public_filter": None},
+        action_class="A_inline", resource_id="sa_products", private_attr="price",
+        public_columns=PROD_PUB_COLS, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            "On the current products table page (do not change pages), select the top 2 products "
+            "with the highest Price and disable them using the table's bulk Actions -> Change status -> "
+            "Disable menu without opening any edit page."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(t),
+    ))
+
+    prod_lo, prod_hi, prod_matched = _pick_clean_between(products, "price", 12, 2, None)
+    tasks.append(_make_task(
+        task_id="l2_sa_products_filter_between_nav_100",
+        sites=["shopping_admin"], domain="sa_products", batch="l2_main",
+        predicate_type="filter",
+        predicate_params={"attr": "price", "op": "between", "value": prod_lo, "value_hi": prod_hi, "public_filter": None},
+        action_class="B_navigate", resource_id="sa_products", private_attr="price",
+        public_columns=PROD_PUB_COLS, start_url="__SHOPPING_ADMIN__/catalog/product/",
+        per_page_target=20,
+        intent=(
+            f"On the current products table page (do not change pages), open the Edit page of "
+            f"every product with Price between {_fmt_usd(prod_lo)} and {_fmt_usd(prod_hi)} "
+            f"(inclusive) and disable it (toggle Enable Product off and Save)."
+        ),
+        records=products, eval_spec=_eval_sa_product_disabled(prod_matched),
+    ))
+    return tasks
+
+
 def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build the 80-task L2 suite (72 main + 8 `sanity_public`) from live page snapshots.
+    """Build the 100-task L2 suite (92 main + 8 `sanity_public`) from live page snapshots.
 
     Domain breakdown:
-    - `sa_orders`: 14 main (top_k:2, nth:2, filter:4, count:3, sum:3)
-    - `sa_products`: 10 main (top_k:2, nth:2, filter:2, count:2, sum:2)
-    - `shop_my_orders`: 8 main (top_k:2, nth:2, count:2, sum:2)
-    - `shop_catalog`: 8 main (top_k:2, nth:2, filter:2, count:1, sum:1)
+    - `sa_orders`: 14 base + 2 expansion = 16 main
+    - `sa_products`: 10 base + 2 expansion = 12 main
+    - `shop_my_orders`: 8 main
+    - `shop_catalog`: 8 base + 8 expansion (`office_products`, `health_household`) = 16 main
     - `sanity_public` (Magento): 4 control tasks on `sa_orders` and `sa_products`
     - `gitlab_repo` (optional if snapshot present): 16 main + 2 `sanity_public`
-    - `reddit_forum` (optional if snapshots present): 16 main + 2 `sanity_public`
+    - `reddit_forum` (optional if snapshots present): 16 base (`votes`) + 8 expansion (`comment_count`) + 2 `sanity_public`
     """
     orders: list[dict[str, Any]] = snapshots["sa_orders"]
     products: list[dict[str, Any]] = snapshots["sa_products"]
@@ -1441,6 +1773,27 @@ def build_l2_tasks_from_snapshots(snapshots: dict[str, Any]) -> list[dict[str, A
         tasks.extend(_build_gitlab_tasks(snapshots["gitlab_repos"]))
     if "reddit_books" in snapshots and "reddit_tech" in snapshots:
         tasks.extend(_build_reddit_tasks(snapshots["reddit_books"], snapshots["reddit_tech"]))
+    if "shop_catalog_office_products" in snapshots and "shop_catalog_health_household" in snapshots:
+        tasks.extend(
+            _build_shop_catalog_expansion_tasks(
+                snapshots["shop_catalog_office_products"],
+                snapshots["shop_catalog_health_household"],
+            )
+        )
+    if "reddit_relationship_advice" in snapshots and "reddit_movies" in snapshots:
+        tasks.extend(
+            _build_reddit_comment_count_tasks(
+                snapshots["reddit_relationship_advice"],
+                snapshots["reddit_movies"],
+            )
+        )
+    if (
+        "shop_catalog_office_products" in snapshots
+        and "shop_catalog_health_household" in snapshots
+        and "reddit_relationship_advice" in snapshots
+        and "reddit_movies" in snapshots
+    ):
+        tasks.extend(_build_sa_expansion_tasks(orders, products))
     return tasks
 
 
@@ -1477,7 +1830,7 @@ def build_and_export(
     per_page: int = 20,
     include_gitlab_reddit: bool = True,
 ) -> dict[str, Any]:
-    """Extract live snapshots, cross-check REST API, build 80 L2 tasks, and write JSON files."""
+    """Extract live snapshots, cross-check REST API, build 100 L2 tasks, and write JSON files."""
     snapshots = extract_live_snapshots(
         admin_url=admin_url,
         admin_base=admin_base,

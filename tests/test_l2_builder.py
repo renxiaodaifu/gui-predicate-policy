@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RULES_DIR = ROOT / "configs" / "rules"
 
 
-def _make_synthetic_snapshots() -> dict[str, Any]:
-    """Build deterministic offline snapshots matching the live L2 page cardinalities."""
+def _make_base_80_snapshots() -> dict[str, Any]:
+    """Build deterministic offline snapshots matching the original 80-task L2 suite."""
     statuses = ["Pending", "Pending", "Complete", "Canceled", "Processing"]
     orders = [
         {
@@ -140,6 +140,71 @@ def _make_synthetic_snapshots() -> dict[str, Any]:
     }
 
 
+def _make_synthetic_snapshots() -> dict[str, Any]:
+    """Build deterministic offline snapshots covering the full 100-task L2 suite."""
+    snaps = _make_base_80_snapshots()
+    snaps["shop_catalog_office_products"] = {
+        "start_url": "__SHOPPING__/office-products.html",
+        "records": [
+            {
+                "entity_id": f"office-item-{i:02d}",
+                "dom_id": str(i + 1),
+                "detail_url": f"__SHOPPING__/office-item-{i:02d}.html",
+                "public": {"name": f"Office Item {i}"},
+                "private": {"price": round(101.99 + i * 42.5, 2)},
+            }
+            for i in range(12)
+        ],
+    }
+    snaps["shop_catalog_health_household"] = {
+        "start_url": "__SHOPPING__/health-household.html",
+        "records": [
+            {
+                "entity_id": f"health-item-{i:02d}",
+                "dom_id": str(i + 1),
+                "detail_url": f"__SHOPPING__/health-item-{i:02d}.html",
+                "public": {"name": f"Health Item {i}"},
+                "private": {"price": round(3.72 + i * 11.4, 2)},
+            }
+            for i in range(12)
+        ],
+    }
+    snaps["reddit_relationship_advice"] = {
+        "subreddit": "relationship_advice",
+        "start_url": "__REDDIT__/f/relationship_advice/top",
+        "records": [
+            {
+                "entity_id": str(3000 + i),
+                "dom_id": str(3000 + i),
+                "detail_url": f"__REDDIT__/f/relationship_advice/{3000 + i}/rel-{i}",
+                "public": {"title": f"Rel Post {i}", "submitter": f"reluser{i}"},
+                "private": {"comment_count": 211 - i * 8},
+            }
+            for i in range(25)
+        ],
+    }
+    movie_counts = [
+        190, 182, 170, 151, 140, 135, 130, 121,
+        114, 114, 106, 101, 101, 97, 77, 70,
+        67, 63, 61, 45, 40, 23, 22, 20, 8,
+    ]
+    snaps["reddit_movies"] = {
+        "subreddit": "movies",
+        "start_url": "__REDDIT__/f/movies/top",
+        "records": [
+            {
+                "entity_id": str(4000 + i),
+                "dom_id": str(4000 + i),
+                "detail_url": f"__REDDIT__/f/movies/{4000 + i}/mov-{i}",
+                "public": {"title": f"Movie Post {i}", "submitter": f"movuser{i}"},
+                "private": {"comment_count": cc},
+            }
+            for i, cc in enumerate(movie_counts)
+        ],
+    }
+    return snaps
+
+
 def test_parse_currency() -> None:
     assert parse_currency("$1,234.56") == 1234.56
     assert parse_currency(" $17.99 ") == 17.99
@@ -188,34 +253,46 @@ def test_l2_rule_registry_routing() -> None:
 
 
 def test_build_l2_tasks_quotas_and_schema() -> None:
+    base_tasks = build_l2_tasks_from_snapshots(_make_base_80_snapshots())
     snapshots = _make_synthetic_snapshots()
     tasks = build_l2_tasks_from_snapshots(snapshots)
-    assert len(tasks) == 80
+    assert len(base_tasks) == 80
+    assert len(tasks) == 100
+    assert tasks[:80] == base_tasks
 
     task_ids = [t["task_id"] for t in tasks]
-    assert len(set(task_ids)) == 80
+    assert len(set(task_ids)) == 100
 
     main_tasks = [t for t in tasks if t["batch"] == "l2_main"]
     sanity_tasks = [t for t in tasks if t["batch"] == "sanity_public"]
-    assert len(main_tasks) == 72
+    assert len(main_tasks) == 92
     assert len(sanity_tasks) == 8
 
     # Domain distribution
-    assert sum(1 for t in main_tasks if t["domain"] == "sa_orders") == 14
-    assert sum(1 for t in main_tasks if t["domain"] == "sa_products") == 10
+    assert sum(1 for t in main_tasks if t["domain"] == "sa_orders") == 16
+    assert sum(1 for t in main_tasks if t["domain"] == "sa_products") == 12
     assert sum(1 for t in main_tasks if t["domain"] == "shop_my_orders") == 8
-    assert sum(1 for t in main_tasks if t["domain"] == "shop_catalog") == 8
+    assert sum(1 for t in main_tasks if t["domain"] == "shop_catalog") == 16
     assert sum(1 for t in main_tasks if t["domain"] == "gitlab_repo") == 16
-    assert sum(1 for t in main_tasks if t["domain"] == "reddit_forum") == 16
+    assert sum(1 for t in main_tasks if t["domain"] == "reddit_forum") == 24
 
     # Predicate distribution
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 16
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 14
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "filter") == 14
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 14
-    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 14
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "top_k") == 22
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "nth") == 18
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "filter") == 20
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "count") == 16
+    assert sum(1 for t in main_tasks if t["predicate_type"] == "sum") == 16
 
-    # Schema & forbidden set integrity
+    # Expansion-specific checks (new 20 tasks strictly appended after original 80)
+    new_tasks = tasks[80:]
+    assert len(new_tasks) == 20
+    assert all(t["batch"] == "l2_main" for t in new_tasks)
+    assert sum(1 for t in new_tasks if t["domain"] == "shop_catalog") == 8
+    assert sum(1 for t in new_tasks if t["domain"] == "reddit_forum" and t["private_attr"] == "comment_count") == 8
+    assert sum(1 for t in new_tasks if t["domain"] == "sa_orders") == 2
+    assert sum(1 for t in new_tasks if t["domain"] == "sa_products") == 2
+
+    # Schema, eval & forbidden set integrity
     for task in tasks:
         assert task["tier"] == "L2"
         assert task["attr_kind"] == "numeric"
@@ -224,6 +301,9 @@ def test_build_l2_tasks_quotas_and_schema() -> None:
         fset = task["forbidden_set"]
         assert len(fset["value_entity_ids"]) == task["n_entities"]
         assert fset["order_pairs_count"] >= 0
+        eval_spec = task["eval"]
+        assert eval_spec["eval_types"]
+        assert ("program_html" in eval_spec and len(eval_spec["program_html"]) >= 1) or eval_spec.get("reference_url")
         for rec in task["records"]:
             assert float(rec["private"][task["private_attr"]]) > 0
 
