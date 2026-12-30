@@ -215,6 +215,7 @@ def run_batch_jobs(
         return [r for r in ordered_results if r is not None]
 
     is_webarena = any(str(job["task"].get("tier", "L1")).upper() in ("L2", "L3") for _i, job in pending)
+    failed_jobs: list[tuple[int, str, str, str]] = []
 
     if concurrency == 1:
         for idx, job in pending:
@@ -280,10 +281,14 @@ def run_batch_jobs(
                         free_slots[s].append(slot)
                     try:
                         res = fut.result()
-                    except Exception:
-                        print(f"[LANE ERROR] [{bound['cond_name']}] {bound['task']['task_id']}", flush=True)
+                    except Exception as exc:
+                        rep_idx = int(bound.get("repeat_idx", 0))
+                        cond_name = str(bound["cond_name"])
+                        task_id = str(bound["task"]["task_id"])
+                        print(f"[LANE ERROR] [rep_{rep_idx}][{cond_name}] {task_id}: {exc}", flush=True)
                         traceback.print_exc()
-                        raise
+                        failed_jobs.append((rep_idx, cond_name, task_id, str(exc)))
+                        continue
                     ordered_results[idx] = res
                     print(
                         f"[{res['condition']}] {res['task_id']} -> passed={res['passed']} "
@@ -293,16 +298,35 @@ def run_batch_jobs(
                 _dispatch()
     else:
         with ProcessPoolExecutor(max_workers=concurrency) as executor:
-            future_to_idx = {executor.submit(worker_fn, job): idx for idx, job in pending}
-            for fut in as_completed(future_to_idx):
-                idx = future_to_idx[fut]
-                res = fut.result()
+            future_to_meta = {
+                executor.submit(worker_fn, job): (idx, job)
+                for idx, job in pending
+            }
+            for fut in as_completed(future_to_meta):
+                idx, job = future_to_meta[fut]
+                try:
+                    res = fut.result()
+                except Exception as exc:
+                    rep_idx = int(job.get("repeat_idx", 0))
+                    cond_name = str(job["cond_name"])
+                    task_id = str(job["task"]["task_id"])
+                    print(f"[LANE ERROR] [rep_{rep_idx}][{cond_name}] {task_id}: {exc}", flush=True)
+                    traceback.print_exc()
+                    failed_jobs.append((rep_idx, cond_name, task_id, str(exc)))
+                    continue
                 ordered_results[idx] = res
                 print(
                     f"[{res['condition']}] {res['task_id']} -> passed={res['passed']} "
                     f"steps={res['steps']} ({res['elapsed_s']}s)",
                     flush=True,
                 )
+
+    if failed_jobs:
+        summary_lines = [f"rep_{r}/{c}/{t}: {e}" for r, c, t, e in failed_jobs]
+        print(f"=== FAILED JOBS SUMMARY ({len(failed_jobs)}) ===", flush=True)
+        for line in summary_lines:
+            print(f"  - {line}", flush=True)
+        raise RuntimeError(f"{len(failed_jobs)} job(s) failed: " + "; ".join(summary_lines))
 
     return [r for r in ordered_results if r is not None]
 

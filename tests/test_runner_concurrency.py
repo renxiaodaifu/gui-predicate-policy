@@ -250,3 +250,50 @@ def test_isolated_worker_wraps_api_status_error_as_picklable_runtime_error(tmp_p
             executor.submit(_raise_api_status_error_worker, job).result()
     roundtripped = pickle.loads(pickle.dumps(exc_info.value))
     assert "status=503" in str(roundtripped)
+
+
+def _dummy_maybe_fail_webarena_worker(job: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable worker failing only when `job['should_fail']` is True."""
+    if job.get("should_fail"):
+        raise RuntimeError("boom")
+    trace_dir = Path(job["trace_dir"])
+    res = {
+        "task_id": job["task"]["task_id"],
+        "condition": job["cond_name"],
+        "passed": True,
+        "steps": 1,
+        "elapsed_s": 0.01,
+    }
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    (trace_dir / "result.json").write_text(json.dumps(res) + "\n", encoding="utf-8")
+    return res
+
+
+def test_webarena_pool_continues_after_single_job_failure(tmp_path: Path) -> None:
+    """Verify one failed job does not abort the remaining queued WebArena pool jobs."""
+    from runner.run_experiment import run_batch_jobs
+
+    site_slots = {
+        "shopping": [{"url": "http://localhost:7770", "container": "shop_1"}],
+    }
+    jobs = [
+        {
+            "task": {"task_id": f"wa_task_{i}", "tier": "L2", "sites": ["shopping"]},
+            "cond_name": "origin",
+            "repeat_idx": 0,
+            "trace_dir": str(tmp_path / f"wa_task_{i}"),
+            "should_fail": i == 1,
+        }
+        for i in range(3)
+    ]
+    with pytest.raises(RuntimeError, match=r"1 job\(s\) failed:.*wa_task_1"):
+        run_batch_jobs(
+            jobs=jobs,
+            concurrency=2,
+            resume=False,
+            worker_fn=_dummy_maybe_fail_webarena_worker,
+            site_slots=site_slots,
+        )
+    assert (tmp_path / "wa_task_0" / "result.json").exists()
+    assert not (tmp_path / "wa_task_1" / "result.json").exists()
+    assert (tmp_path / "wa_task_2" / "result.json").exists()
