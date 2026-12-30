@@ -34,7 +34,7 @@ GroundTruth & Audit Log              Cloud Trace T (AgentLab)
   - Exposes `/api/state/{task_id}` for deterministic server-side evaluation and `/api/reset/{task_id}` for clean re-runs.
 - **`webarena_sites.py`**: Shared WebArena constants, credentials, Playwright logins (`shopping_admin`, `shopping`, `gitlab`, `reddit`), Magento Admin Knockout DataGrid helpers, `resolve_webarena_url`, and `parse_currency`. Imported downward by BrowserGym tasks, DOM probes, runners, and perturbation evaluators.
 - **`l2_probe.py`**: Live Playwright DOM verification, first-page snapshot extraction across all 4 WebArena sites, and Magento Admin REST API cross-checking.
-- **`l2_builder.py`**: Offline deterministic L2 task builder (decomposed per domain) plus `probe` / `build` CLI subcommands exporting the 80-task `l2_full.json` (72 main + 8 `sanity_public`) and 12-task `l2_smoke.json` with exact `forbidden_set`.
+- **`l2_builder.py`**: Offline deterministic L2 task builder (decomposed per domain) plus `probe` / `build` CLI subcommands exporting the 100-task `l2_full.json` (92 main + 8 `sanity_public`) and 12-task `l2_smoke.json` with exact `forbidden_set`.
 - **`l3_builder.py`**: Extracts and exports the unified 64-task native WebArena benchmark (`l3_full.json`: 38 numeric + 26 timestamp tasks).
 - **`webarena_browsergym.py` & `webarena_reset.py`**: BrowserGym task adapter, URL/locator evaluator, and container database baseline snapshot/restore manager for write-task isolation.
 

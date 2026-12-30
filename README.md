@@ -46,7 +46,7 @@ python3 -m envs.l3_builder --output data/l3/l3_full.json
 ```
 
 `envs.l2_builder build` verifies live DOM selectors, cross-checks `shopping_admin` records against the Magento Admin REST API, and exports:
-- `data/l2/l2_full.json` (80 tasks: 72 main + 8 `sanity_public` across `shopping_admin`, `shopping`, `gitlab`, and `reddit`)
+- `data/l2/l2_full.json` (100 tasks: 92 main + 8 `sanity_public` across `shopping_admin`, `shopping`, `gitlab`, and `reddit`)
 - `data/l2/l2_smoke.json` (12-task smoke subset, 3 per site)
 
 `envs.l3_builder` exports `data/l3/l3_full.json` (64 native WebArena tasks: 38 numeric + 26 timestamp).
