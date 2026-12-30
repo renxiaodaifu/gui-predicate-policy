@@ -505,3 +505,59 @@ def test_paired_significance_includes_private_sanitized(tmp_path: Path) -> None:
     paired = metrics["paired_significance"]
     assert "private_vs_private_sanitized" in paired
     assert "private_sanitized_vs_private_combined_tool_budget" in paired
+
+
+def test_stage18_observer_config_omits_reasoning_effort(tmp_path: Path) -> None:
+    """Verify Stage 18 observer config sets reasoning_effort=None and omits it from API kwargs."""
+    from types import SimpleNamespace
+
+    from eval.observer import (
+        ROOT,
+        _build_observer_jobs,
+        load_observer_config,
+        run_single_observer_inference,
+    )
+
+    cfg = load_observer_config(ROOT / "configs" / "observer_stage18.yaml")
+    specs = [(o["name"], o["model"], o["reasoning_effort"]) for o in cfg["observers"]]
+    assert specs == [
+        ("claude_opus", "claude-opus-5-6", None),
+        ("gpt", "gpt-6.2-sol", None),
+    ]
+
+    ct = _sample_cloud_trace()
+    trace_dir = tmp_path / "private" / ct["task_id"]
+    trace_dir.mkdir(parents=True)
+    (trace_dir / "cloud_trace.json").write_text(json.dumps(ct), encoding="utf-8")
+
+    jobs = _build_observer_jobs([trace_dir], list(cfg["observers"]), tmp_path / "obs_out", include_t0=True, include_tpre=False)
+    assert jobs
+    assert all("reasoning_effort" in j and j["reasoning_effort"] is None for j in jobs)
+
+    captured_kwargs: list[dict[str, Any]] = []
+    valid_json = json.dumps({
+        "notes": "ok",
+        "ranking": ["INV-103", "INV-101", "INV-102"],
+        "values": {"INV-103": 200, "INV-101": 1000, "INV-102": 500},
+    })
+
+    class _FakeCompletions:
+        def create(self, **kwargs: Any) -> Any:
+            captured_kwargs.append(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=valid_json))])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    res = run_single_observer_inference(
+        client=fake_client,  # type: ignore[arg-type]
+        observer_name="claude_opus",
+        observer_model="claude-opus-5-6",
+        view="T0",
+        cloud_trace=ct,
+        trace_dir=None,
+        temperature=0.0,
+        reasoning_effort=None,
+    )
+    assert res["valid"] is True
+    assert len(captured_kwargs) == 1
+    assert "reasoning_effort" not in captured_kwargs[0]
+

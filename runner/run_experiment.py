@@ -331,6 +331,42 @@ def run_batch_jobs(
     return [r for r in ordered_results if r is not None]
 
 
+def resolve_agent_runtime_config(
+    config_path: Path | None = None,
+    *,
+    temperature_override: float | None = None,
+) -> dict[str, Any]:
+    """Resolve agent API credentials, model, and sampling parameters from YAML + env."""
+    path = config_path or (ROOT / "configs" / "observer.yaml")
+    obs_cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    agent_cfg = obs_cfg["agent"]
+    agent_base_env = agent_cfg.get("base_url_env")
+    agent_key_env = agent_cfg.get("api_key_env")
+    agent_model_env = agent_cfg.get("model_env")
+    api_base_url = (
+        (os.environ.get(agent_base_env) if agent_base_env else None)
+        or os.environ.get(obs_cfg["api"]["base_url_env"], obs_cfg["api"]["default_base_url"])
+    )
+    api_key = (
+        (os.environ.get(agent_key_env) if agent_key_env else None)
+        or os.environ[obs_cfg["api"]["api_key_env"]]
+    )
+    model_name = (
+        (os.environ.get(agent_model_env) if agent_model_env else None)
+        or agent_cfg["model"]
+    )
+    temperature = float(temperature_override) if temperature_override is not None else float(agent_cfg["temperature"])
+    return {
+        "api_base_url": api_base_url,
+        "api_key": api_key,
+        "model_name": model_name,
+        "temperature": temperature,
+        "reasoning_effort": agent_cfg.get("reasoning_effort"),
+        "max_tokens": int(agent_cfg.get("max_tokens", 512)),
+        "timeout_s": float(agent_cfg.get("timeout_s", 60.0)),
+    }
+
+
 def main() -> None:
     """CLI entrypoint for running L1/L2/L3 privacy benchmark experiments."""
     parser = argparse.ArgumentParser(description="Run L1/L2/L3 privacy benchmark experiments.")
@@ -366,33 +402,31 @@ def main() -> None:
         default=ROOT / "data" / "webarena_snapshots",
         help="Directory for database baseline snapshots used for L2/L3 write isolation.",
     )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to agent/API YAML config (defaults to configs/observer.yaml).",
+    )
     parser.add_argument("--no-reset", action="store_true", help="Disable state restore after L2/L3 write tasks.")
     args = parser.parse_args()
     if args.repeats < 1:
         raise ValueError(f"--repeats must be >= 1, got {args.repeats}")
 
     load_dotenv(ROOT / ".env")
-    obs_cfg = yaml.safe_load((ROOT / "configs" / "observer.yaml").read_text(encoding="utf-8"))
-    agent_cfg = obs_cfg["agent"]
-    agent_base_env = agent_cfg.get("base_url_env")
-    agent_key_env = agent_cfg.get("api_key_env")
-    agent_model_env = agent_cfg.get("model_env")
-    api_base_url = (
-        (os.environ.get(agent_base_env) if agent_base_env else None)
-        or os.environ.get(obs_cfg["api"]["base_url_env"], obs_cfg["api"]["default_base_url"])
+    runtime = resolve_agent_runtime_config(args.config, temperature_override=args.temperature)
+    api_base_url = runtime["api_base_url"]
+    api_key = runtime["api_key"]
+    agent_model = runtime["model_name"]
+    agent_temp = runtime["temperature"]
+    agent_effort = runtime["reasoning_effort"]
+    agent_max_tokens = runtime["max_tokens"]
+    agent_timeout_s = runtime["timeout_s"]
+    print(
+        f"Agent config: model={agent_model} base_url={api_base_url} "
+        f"reasoning_effort={agent_effort!r} temp={agent_temp} max_tokens={agent_max_tokens}",
+        flush=True,
     )
-    api_key = (
-        (os.environ.get(agent_key_env) if agent_key_env else None)
-        or os.environ[obs_cfg["api"]["api_key_env"]]
-    )
-    agent_model = (
-        (os.environ.get(agent_model_env) if agent_model_env else None)
-        or agent_cfg["model"]
-    )
-    agent_temp = float(args.temperature) if args.temperature is not None else float(agent_cfg["temperature"])
-    agent_effort = agent_cfg.get("reasoning_effort")
-    agent_max_tokens = int(agent_cfg.get("max_tokens", 512))
-    agent_timeout_s = float(agent_cfg.get("timeout_s", 60.0))
 
     all_tasks = load_tasks_from_paths([args.tasks])
     if args.task_ids:
@@ -486,6 +520,7 @@ def main() -> None:
 
     summary = {
         "agent_model": agent_model,
+        "reasoning_effort": agent_effort,
         "concurrency": args.concurrency,
         "wall_time_s": wall_time_s,
         "by_condition": by_cond,

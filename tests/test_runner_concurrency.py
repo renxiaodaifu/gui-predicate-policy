@@ -297,3 +297,29 @@ def test_webarena_pool_continues_after_single_job_failure(tmp_path: Path) -> Non
     assert (tmp_path / "wa_task_0" / "result.json").exists()
     assert not (tmp_path / "wa_task_1" / "result.json").exists()
     assert (tmp_path / "wa_task_2" / "result.json").exists()
+
+
+def test_resolve_agent_runtime_config_default_and_stage18(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify default YAML keeps Qwen settings and Stage 18 YAML isolates Claude with reasoning_effort=None."""
+    from runner.run_experiment import ROOT, resolve_agent_runtime_config
+
+    monkeypatch.setenv("LLM_API_BASE", "https://bitwayapi.example/v1")
+    monkeypatch.setenv("LLM_API_KEY", "bitway-secret")
+    monkeypatch.setenv("AGENT_API_BASE", "https://paratera.example/v1")
+    monkeypatch.setenv("AGENT_API_KEY", "paratera-secret")
+    monkeypatch.delenv("AGENT_MODEL", raising=False)
+
+    default_cfg = resolve_agent_runtime_config()
+    assert default_cfg["model_name"] == "qwen3.8-flash"
+    assert default_cfg["api_base_url"] == "https://paratera.example/v1"
+    assert default_cfg["api_key"] == "paratera-secret"
+    assert default_cfg["reasoning_effort"] == "low"
+
+    # Even when AGENT_* env vars point to Paratera/Qwen, Stage 18 must route to Bitway/Claude and omit reasoning_effort.
+    monkeypatch.setenv("AGENT_MODEL", "Qwen3.8-Flash")
+    s18_cfg = resolve_agent_runtime_config(ROOT / "configs" / "observer_stage18.yaml")
+    assert s18_cfg["model_name"] == "claude-sonnet-5-6"
+    assert s18_cfg["api_base_url"] == "https://bitwayapi.example/v1"
+    assert s18_cfg["api_key"] == "bitway-secret"
+    assert s18_cfg["reasoning_effort"] is None
+

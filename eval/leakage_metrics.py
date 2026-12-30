@@ -237,6 +237,7 @@ def evaluate_leakage(
     tasks_path: Path | None = None,
     limit: int = 0,
     sample_one_repeat_seed: int | None = None,
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
     """Evaluate all traces under `result_dirs` using same-observer pairing, `max_k`, CIs, and paired tests."""
     trace_dirs = discover_trace_dirs(result_dirs, conditions=conditions)
@@ -255,7 +256,7 @@ def evaluate_leakage(
         trace_dirs = limited
 
     if observers is None:
-        obs_cfg = load_observer_config()
+        obs_cfg = load_observer_config(config_path)
         observer_names = [str(o["name"]) for o in obs_cfg["observers"]]
     else:
         observer_names = list(observers)
@@ -658,6 +659,12 @@ def main() -> None:
         default=None,
         help="Optional seed to pick one repeat_idx per task_id shared across all conditions.",
     )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to observer YAML config (defaults to configs/observer.yaml).",
+    )
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for leakage_summary.json and .md.")
     args = parser.parse_args()
 
@@ -669,6 +676,7 @@ def main() -> None:
         tasks_path=args.tasks,
         limit=args.limit,
         sample_one_repeat_seed=args.sample_one_repeat_seed,
+        config_path=args.config,
     )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.out_dir / "leakage_summary.json"

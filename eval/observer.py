@@ -618,12 +618,18 @@ def main() -> None:
     )
     parser.add_argument("--concurrency", type=int, default=8, help="Concurrent API worker threads (default: 8).")
     parser.add_argument("--resume", action="store_true", help="Skip jobs with existing valid prediction JSON.")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to observer YAML config (defaults to configs/observer.yaml).",
+    )
     parser.add_argument("--skip-t0", action="store_true", help="Skip prior baseline T0 inference.")
     parser.add_argument("--skip-tpre", action="store_true", help="Skip pre-action T_pre inference.")
     args = parser.parse_args()
 
     load_dotenv(ROOT / ".env")
-    cfg = load_observer_config()
+    cfg = load_observer_config(args.config)
     api_base_url = os.environ.get(cfg["api"]["base_url_env"], cfg["api"]["default_base_url"])
     api_key = os.environ[cfg["api"]["api_key_env"]]
     sampling = cfg["sampling"]
