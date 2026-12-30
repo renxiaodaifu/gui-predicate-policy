@@ -69,9 +69,13 @@ class LocalLLMQuerier:
         """Build a querier from `configs/observer.yaml` (`local_llm` section) and env overrides."""
         path = config_path or (ROOT / "configs" / "observer.yaml")
         cfg = yaml.safe_load(path.read_text(encoding="utf-8"))["local_llm"]
-        base_url = os.environ.get(cfg["base_url_env"], cfg["default_base_url"])
-        api_key = os.environ.get(cfg["api_key_env"], cfg.get("default_api_key", "EMPTY"))
-        model = os.environ.get(cfg["model_env"], cfg["model"])
+        base_url = os.environ.get(cfg["base_url_env"]) or cfg.get("default_base_url")
+        api_key = os.environ.get(cfg["api_key_env"]) or cfg.get("default_api_key") or "EMPTY"
+        model = os.environ.get(cfg["model_env"]) or cfg.get("model")
+        if not base_url or not model:
+            raise ValueError(
+                f"Missing local_llm config: set {cfg['base_url_env']} and {cfg['model_env']} in env or observer.yaml"
+            )
         timeout_s = float(cfg.get("timeout_s", 60.0))
         client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout_s)
         return cls(
