@@ -507,8 +507,8 @@ def test_paired_significance_includes_private_sanitized(tmp_path: Path) -> None:
     assert "private_sanitized_vs_private_combined_tool_budget" in paired
 
 
-def test_stage18_observer_config_omits_reasoning_effort(tmp_path: Path) -> None:
-    """Verify Stage 18 observer config sets reasoning_effort=None and omits it from API kwargs."""
+def test_cross_planner_observer_config_omits_reasoning_effort(tmp_path: Path) -> None:
+    """Verify cross-planner observer config sets reasoning_effort=None and omits it from API kwargs."""
     from types import SimpleNamespace
 
     from eval.observer import (
@@ -518,7 +518,7 @@ def test_stage18_observer_config_omits_reasoning_effort(tmp_path: Path) -> None:
         run_single_observer_inference,
     )
 
-    cfg = load_observer_config(ROOT / "configs" / "observer_stage18.yaml")
+    cfg = load_observer_config(ROOT / "configs" / "cross_planner_claude.yaml")
     specs = [(o["name"], o["model"], o["reasoning_effort"]) for o in cfg["observers"]]
     assert specs == [
         ("claude_opus", "claude-opus-5-6", None),

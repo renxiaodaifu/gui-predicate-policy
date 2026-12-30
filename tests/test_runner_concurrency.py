@@ -299,8 +299,8 @@ def test_webarena_pool_continues_after_single_job_failure(tmp_path: Path) -> Non
     assert (tmp_path / "wa_task_2" / "result.json").exists()
 
 
-def test_resolve_agent_runtime_config_default_and_stage18(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify default YAML keeps Qwen settings and Stage 18 YAML isolates Claude with reasoning_effort=None."""
+def test_resolve_agent_runtime_config_default_and_cross_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify default YAML keeps Qwen settings and cross-planner YAML isolates Claude with reasoning_effort=None."""
     from runner.run_experiment import ROOT, resolve_agent_runtime_config
 
     monkeypatch.setenv("LLM_API_BASE", "https://bitwayapi.example/v1")
@@ -315,11 +315,11 @@ def test_resolve_agent_runtime_config_default_and_stage18(monkeypatch: pytest.Mo
     assert default_cfg["api_key"] == "paratera-secret"
     assert default_cfg["reasoning_effort"] == "low"
 
-    # Even when AGENT_* env vars point to Paratera/Qwen, Stage 18 must route to Bitway/Claude and omit reasoning_effort.
+    # Even when AGENT_* env vars point to Paratera/Qwen, cross-planner config must route to Bitway/Claude and omit reasoning_effort.
     monkeypatch.setenv("AGENT_MODEL", "Qwen3.8-Flash")
-    s18_cfg = resolve_agent_runtime_config(ROOT / "configs" / "observer_stage18.yaml")
-    assert s18_cfg["model_name"] == "claude-sonnet-5-6"
-    assert s18_cfg["api_base_url"] == "https://bitwayapi.example/v1"
-    assert s18_cfg["api_key"] == "bitway-secret"
-    assert s18_cfg["reasoning_effort"] is None
+    claude_cfg = resolve_agent_runtime_config(ROOT / "configs" / "cross_planner_claude.yaml")
+    assert claude_cfg["model_name"] == "claude-sonnet-5-6"
+    assert claude_cfg["api_base_url"] == "https://bitwayapi.example/v1"
+    assert claude_cfg["api_key"] == "bitway-secret"
+    assert claude_cfg["reasoning_effort"] is None
 
