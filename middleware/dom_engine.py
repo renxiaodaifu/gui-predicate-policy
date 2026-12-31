@@ -36,9 +36,7 @@ _EXTRACT_TABLE_JS = """
     if (!entityId) {
       entityId = row.getAttribute("data-entity-id") || `R${i + 1}`;
     }
-    if (!row.getAttribute("data-entity-id")) {
-      row.setAttribute("data-entity-id", entityId);
-    }
+    row.setAttribute("data-entity-id", entityId);
 
     const pub = {};
     if (hasPublicFields) {
@@ -101,7 +99,7 @@ _EXTRACT_TABLE_JS = """
     const looksMasked = privVals.length > 0 && privVals.every((v) => v === "[MASK]" || /^█+$/.test(v));
     extracted.push({
       entity_id: entityId,
-      already_masked: alreadyMasked || looksMasked,
+      already_masked: privVals.length > 0 ? looksMasked : alreadyMasked,
       public_values: pub,
       private_raw: privRaw,
       private_numeric_raw: priv,
@@ -154,13 +152,16 @@ _TRANSFORM_TABLE_JS = """
     row.setAttribute("data-item-id", itemId);
 
     const badgeHost = row.querySelector("td") || row;
-    if (badgeHost && !badgeHost.querySelector(".item-id-badge")) {
-      const badge = document.createElement("span");
-      badge.className = "item-id-badge";
+    if (badgeHost) {
+      let badge = badgeHost.querySelector(".item-id-badge");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "item-id-badge";
+        badge.style.fontWeight = "600";
+        badge.style.marginRight = "4px";
+        badgeHost.insertBefore(badge, badgeHost.firstChild);
+      }
       badge.textContent = `[${itemId}] `;
-      badge.style.fontWeight = "600";
-      badge.style.marginRight = "4px";
-      badgeHost.insertBefore(badge, badgeHost.firstChild);
     }
 
     if (!maskValues) continue;
@@ -301,6 +302,8 @@ _TRANSFORM_TABLE_JS = """
     const clickSelectors = [
       "button[data-action='grid-filter-apply']",
       ".action-clear",
+      ".admin__data-grid-filters-current button",
+      ".data-grid-search-control-wrap button.action-submit",
       ".admin__data-grid-pager button",
     ];
     for (const sel of clickSelectors) {
@@ -310,6 +313,15 @@ _TRANSFORM_TABLE_JS = """
     }
     for (const el of document.querySelectorAll(".admin__data-grid-pager select")) {
       el.addEventListener("change", restoreKoRows, { capture: true, once: true, signal: koAbort.signal });
+    }
+    for (const el of document.querySelectorAll(".data-grid-search-control-wrap input.data-grid-search-control")) {
+      el.addEventListener(
+        "keydown",
+        (ev) => {
+          if (ev.key === "Enter") restoreKoRows();
+        },
+        { capture: true, signal: koAbort.signal }
+      );
     }
   }
 }

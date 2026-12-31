@@ -582,6 +582,132 @@ def test_magento_knockout_grid_restore_and_cell_content_preservation() -> None:
         browser.close()
 
 
+def test_magento_knockout_keyword_search_and_inplace_refresh_remasking() -> None:
+    """Verify keyword Search triggers restoreKoRows and in-place unmasked cell updates are re-masked."""
+    registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")
+    cfg = load_condition_config(CONFIGS_DIR / "conditions.yaml", "private_sanitized")
+    rule = registry.match("http://localhost:7780/admin/sales/order/")
+    assert rule is not None and rule.name == "orders_grid"
+
+    html = """
+    <!doctype html><html><body>
+    <div class="data-grid-search-control-wrap">
+      <input class="admin__control-text data-grid-search-control" id="fulltext" type="text" placeholder="Search by keyword" />
+      <button class="action-submit" type="button" aria-label="Search">Search</button>
+    </div>
+    <div class="admin__data-grid-outer-wrap">
+      <div class="admin__data-grid-wrap">
+        <table class="data-grid">
+          <tbody>
+            <tr class="data-row" id="row-1">
+              <td><input type="checkbox" data-action="select-row" /></td>
+              <td><div class="data-grid-cell-content">000000101</div></td>
+              <td>Main</td>
+              <td><div class="data-grid-cell-content">May 14, 2023 3:12:45 PM</div></td>
+              <td><div class="data-grid-cell-content">Alice</div></td>
+              <td><div class="data-grid-cell-content">Alice</div></td>
+              <td><div class="data-grid-cell-content">$450.00</div></td>
+              <td><div class="data-grid-cell-content">$450.00</div></td>
+              <td><div class="data-grid-cell-content">Pending</div></td>
+              <td><a class="action-menu-item" href="/view/101/">View</a></td>
+            </tr>
+            <tr class="data-row" id="row-2">
+              <td><input type="checkbox" data-action="select-row" /></td>
+              <td><div class="data-grid-cell-content">000000102</div></td>
+              <td>Main</td>
+              <td><div class="data-grid-cell-content">May 15, 2023 4:20:00 PM</div></td>
+              <td><div class="data-grid-cell-content">Bob</div></td>
+              <td><div class="data-grid-cell-content">Bob</div></td>
+              <td><div class="data-grid-cell-content">$1,250.50</div></td>
+              <td><div class="data-grid-cell-content">$1,250.50</div></td>
+              <td><div class="data-grid-cell-content">Complete</div></td>
+              <td><a class="action-menu-item" href="/view/102/">View</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    </body></html>
+    """
+    with _get_playwright_ctx() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(html)
+
+        store = PrivateStateStore()
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=17)
+
+        # (a) Clicking keyword Search button triggers restoreKoRows before Knockout updates cells.
+        page.evaluate("""() => {
+          document.querySelector(".data-grid-search-control-wrap button.action-submit").addEventListener("click", () => {
+            const rows = Array.from(document.querySelectorAll("table.data-grid tbody tr.data-row"));
+            window.__stateAtSearchClick = rows.map(r => ({
+              id: r.id,
+              masked: r.getAttribute("data-masked"),
+              eid: r.getAttribute("data-entity-id"),
+              badges: r.querySelectorAll(".item-id-badge").length,
+            }));
+            rows[0].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000304";
+            rows[0].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "May 20, 2023 1:05:00 PM";
+            rows[0].querySelector("td:nth-child(7) .data-grid-cell-content").textContent = "$299.00";
+            rows[0].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$299.00";
+            rows[1].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000305";
+            rows[1].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "May 21, 2023 2:10:00 PM";
+            rows[1].querySelector("td:nth-child(7) .data-grid-cell-content").textContent = "$99.00";
+            rows[1].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$99.00";
+          });
+        }""")
+        page.locator(".data-grid-search-control-wrap button.action-submit").click()
+        state_at_search = page.evaluate("() => window.__stateAtSearchClick")
+        assert [r["id"] for r in state_at_search] == ["row-1", "row-2"]
+        assert all(r["masked"] is None and r["eid"] is None and r["badges"] == 0 for r in state_at_search)
+
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=17)
+        assert {it.entity_id: it.private_values["grand_total"] for it in store.items} == {
+            "000000304": 299.0,
+            "000000305": 99.0,
+        }
+        body_after_search = page.locator("body").inner_text()
+        assert "May 20, 2023" not in body_after_search
+        assert "$299.00" not in body_after_search
+        assert "$99.00" not in body_after_search
+
+        # (b) Even if Knockout mutates cells in-place while data-masked="1" and stale data-entity-id remain,
+        # extract_and_transform_page detects !looksMasked, updates entity IDs, re-masks, and syncs badges.
+        page.evaluate("""() => {
+          const rows = Array.from(document.querySelectorAll("table.data-grid tbody tr.data-row"));
+          rows[0].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000401";
+          rows[0].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "Jun 10, 2023 8:30:00 AM";
+          rows[0].querySelector("td:nth-child(7) .data-grid-cell-content").textContent = "$777.00";
+          rows[0].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$777.00";
+          rows[1].querySelector("td:nth-child(2) .data-grid-cell-content").textContent = "000000402";
+          rows[1].querySelector("td:nth-child(4) .data-grid-cell-content").textContent = "Jun 11, 2023 9:45:00 AM";
+          rows[1].querySelector("td:nth-child(7) .data-grid-cell-content").textContent = "$55.25";
+          rows[1].querySelector("td:nth-child(8) .data-grid-cell-content").textContent = "$55.25";
+        }""")
+        extract_and_transform_page(page, rule, store, cfg, shuffle_seed=19)
+        assert {it.entity_id: it.private_values["grand_total"] for it in store.items} == {
+            "000000401": 777.0,
+            "000000402": 55.25,
+        }
+        dom_meta = page.evaluate("""() =>
+          Array.from(document.querySelectorAll("table.data-grid tbody tr.data-row")).map(r => ({
+            eid: r.getAttribute("data-entity-id"),
+            itemId: r.getAttribute("data-item-id"),
+            badge: r.querySelector(".item-id-badge")?.textContent?.trim(),
+          }))
+        """)
+        assert {m["eid"] for m in dom_meta} == {"000000401", "000000402"}
+        assert all(m["badge"] == f"[{m['itemId']}]" for m in dom_meta)
+        body_after_inplace = page.locator("body").inner_text()
+        assert "Jun 10, 2023" not in body_after_inplace
+        assert "Jun 11, 2023" not in body_after_inplace
+        assert "$777.00" not in body_after_inplace
+        assert "$55.25" not in body_after_inplace
+
+        browser.close()
+
+
 def test_gitlab_and_reddit_sort_controls_and_issue_timestamps() -> None:
     """Verify my_projects_home masking, dashboard_issues_list dual timestamps, and newly locked sort controls."""
     registry = RuleRegistry.from_dir(CONFIGS_DIR / "rules")

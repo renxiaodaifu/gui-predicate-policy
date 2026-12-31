@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from openai import APIStatusError, OpenAI
+from openai import APIError, APIStatusError, OpenAI
 
 from envs.l1_server import L1WebServer, load_tasks_from_paths
 from envs.webarena_reset import DEFAULT_CONTAINERS, WebArenaStateManager, is_write_task
@@ -178,6 +178,8 @@ def _run_job_isolated(job: dict[str, Any]) -> dict[str, Any]:
             )
     except APIStatusError as exc:
         raise RuntimeError(f"{type(exc).__name__} (status={exc.status_code}): {exc}") from None
+    except APIError as exc:
+        raise RuntimeError(f"{type(exc).__name__}: {exc}") from None
 
 
 def run_batch_jobs(

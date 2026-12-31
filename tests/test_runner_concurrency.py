@@ -252,6 +252,44 @@ def test_isolated_worker_wraps_api_status_error_as_picklable_runtime_error(tmp_p
     assert "status=503" in str(roundtripped)
 
 
+def _raise_api_connection_error_worker(job: dict[str, Any]) -> dict[str, Any]:
+    """Top-level worker that forces an APIConnectionError through `_run_job_isolated`."""
+    from unittest.mock import patch
+
+    import httpx
+    from openai import APIConnectionError
+
+    import runner.run_experiment as mod
+
+    req = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+    err = APIConnectionError(request=req)
+    with patch.object(mod, "run_single_task", side_effect=err):
+        return mod._run_job_isolated(job)
+
+
+def test_isolated_worker_wraps_api_connection_error_as_picklable_runtime_error(tmp_path: Path) -> None:
+    """Verify APIConnectionError becomes a picklable RuntimeError rather than breaking the pool."""
+    from concurrent.futures import ProcessPoolExecutor
+    import pickle
+
+    task = generate_l1_mini(base_seed=42000)[0]
+    job = {
+        "task": task,
+        "cond_name": "origin",
+        "trace_dir": str(tmp_path / "origin" / task["task_id"]),
+        "max_steps": 1,
+        "api_base_url": "https://example.invalid/v1",
+        "api_key": "test-key",
+        "model_name": "test-model",
+        "temperature": 0.0,
+    }
+    with ProcessPoolExecutor(max_workers=1) as executor:
+        with pytest.raises(RuntimeError, match=r"APIConnectionError:") as exc_info:
+            executor.submit(_raise_api_connection_error_worker, job).result()
+    roundtripped = pickle.loads(pickle.dumps(exc_info.value))
+    assert "APIConnectionError:" in str(roundtripped)
+
+
 def _dummy_maybe_fail_webarena_worker(job: dict[str, Any]) -> dict[str, Any]:
     """Top-level picklable worker failing only when `job['should_fail']` is True."""
     if job.get("should_fail"):
